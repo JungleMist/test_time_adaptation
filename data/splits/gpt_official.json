@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "upstream_commit": "24ba3040d3131ca49367ec12898e2150eb31aa5d",
+  "selection": {
+    "domains": [
+      "GorillaFileSystem",
+      "VehicleControlAPI"
+    ],
+    "seed": 42,
+    "dev_per_domain": 2,
+    "test_per_domain": 5
+  },
+  "dev_ids": [
+    "multi_turn_base_12",
+    "multi_turn_base_37",
+    "multi_turn_base_64",
+    "multi_turn_base_66"
+  ],
+  "test_ids": [
+    "multi_turn_base_6",
+    "multi_turn_base_25",
+    "multi_turn_base_29",
+    "multi_turn_base_16",
+    "multi_turn_base_9",
+    "multi_turn_base_85",
+    "multi_turn_base_99",
+    "multi_turn_base_94",
+    "multi_turn_base_73",
+    "multi_turn_base_96"
+  ],
+  "bootstrap_dev_ids": {
+    "GorillaFileSystem": "multi_turn_base_3",
+    "VehicleControlAPI": "multi_turn_base_66"
+  },
+  "source_sha256": {
+    "third_party/GTTA/BFCLv3/berkeley-function-call-leaderboard/data/BFCL_v3_multi_turn_base_val.json": "cc3dd769cee6419c748776458efa68c1790b3eaacffdd8f248a40d99e3f2e33b",
+    "third_party/GTTA/BFCLv3/berkeley-function-call-leaderboard/data/BFCL_v3_multi_turn_base_test.json": "1e81646c7b1996bb389214548272be3ba1f2a6e5aa583bbe83ea77bae74333ab"
+  },
+  "task_order": "domain order, then SHA256([seed, task_id]) ascending; fixed before inference",
+  "environment_changes": [],
+  "protocol": "Independent task resets, frozen offline deployment-time DG"
+}

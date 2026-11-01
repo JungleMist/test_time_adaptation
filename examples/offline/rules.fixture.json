@@ -1,0 +1,18 @@
+[
+  {
+    "rule": {
+      "initial_state": "The agent is in a directory and supplies a path as file_name.",
+      "action_taken": "touch(file_name='nested/probe.txt')",
+      "environmental_dynamics": "touch rejects file names containing a path; create the directory and cd into it before touch."
+    },
+    "origin": "handwritten_fixture_not_llm_extraction",
+    "source": {
+      "trajectory": "trajectory.fixture.json",
+      "turn": 0,
+      "step": 1,
+      "responses": [
+        "{\"error\": \"touch: cannot touch 'nested/probe.txt': Invalid character\"}"
+      ]
+    }
+  }
+]

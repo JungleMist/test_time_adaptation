@@ -1,0 +1,14 @@
+{
+  "status": "passed",
+  "validation_kind": "scripted_fixture_real_BFCL_environment",
+  "upstream_commit": "24ba3040d3131ca49367ec12898e2150eb31aa5d",
+  "real_llm_calls": 0,
+  "empirical_baseline_complete": false,
+  "checks": [
+    "Official simulated API executes documented calls",
+    "Invalid touch path produces an observable error",
+    "mkdir -> cd -> touch produces a file visible to ls",
+    "Rule evidence links to a concrete failing step"
+  ],
+  "warning": "Predetermined actions and handwritten rule validate plumbing only; no model SR/transfer claim."
+}

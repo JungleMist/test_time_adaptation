@@ -1,0 +1,46 @@
+{
+  "protocol": "bfcl_paper_dg_model_substitution_v1",
+  "paper": "https://arxiv.org/html/2511.04847v1",
+  "category": "multi_turn_base",
+  "exploration_source": "upstream_artifact",
+  "conditions": [
+    "no_adaptation",
+    "gtta_filtered"
+  ],
+  "policies": [
+    "Qwen/Qwen3.8-27B"
+  ],
+  "policy_temperature": 0,
+  "llm": {
+    "base_url": "https://api.featherless.ai/v1",
+    "api_key_env": "FEATHERLESS_API_KEY",
+    "require_api_key": true,
+    "models": {
+      "policy": "Qwen/Qwen3.8-27B",
+      "goals": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "extract": "zai-org/GLM-5.3",
+      "filter": "moonshotai/Kimi-K3"
+    },
+    "temperature": 0,
+    "sampling": {
+      "goals": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "extract": {
+        "temperature": null
+      },
+      "filter": {
+        "temperature": null
+      }
+    },
+    "max_tokens": null,
+    "timeout_seconds": 180,
+    "retries": 2,
+    "max_requests": 100000,
+    "ignore_proxy": false
+  },
+  "decoding": {
+    "mode": "official"
+  }
+}

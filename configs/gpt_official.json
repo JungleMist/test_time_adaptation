@@ -1,0 +1,97 @@
+{
+  "_comments": {
+    "_usage": "历史两域缩小实验配置，不是论文严格复现。论文范围入口为 python -m gtta.paper，使用 configs/bfcl_paper_dg.json。此文件保留原数值供历史协议审计。本字段仅用于参数说明；保持标准 JSON 语法，不使用 // 或 /* */。当前加载器允许顶层 _comments，业务逻辑不读取它；不要把说明字段加入 sampling 的角色参数对象，那里只允许 temperature 和 top_p。",
+    "_reproducibility": "程序将完整配置（包括本说明）写入 manifest 并参与运行身份和缓存校验。因此只改说明也可能导致旧运行目录身份不匹配；遇到此错误请使用新的 --run-dir，并保留旧结果。参数含义依据当前 gtta/pipeline.py、gtta/agent.py、gtta/client.py 和 gtta/cli.py。",
+    "benchmark": {
+      "_overview": "控制 BFCLv3 领域及开发集/测试集任务抽样；这里是两个领域的小规模实验，不是完整 BFCL 或论文全量评测。",
+      "domains": "参与实验的环境类名，必须非空、不重复且属于项目支持的领域。GorillaFileSystem 为文件系统，VehicleControlAPI 为车辆控制；只选择 involved_classes 恰好等于单个指定领域的任务。列表顺序也决定任务的领域顺序。",
+      "seed": "任务子集排序用的种子：按 SHA256([seed, task_id]) 排序后取前若干项。它不是模型生成的随机种子，也不会使在线模型响应完全可复现；改变它通常会改变 dev/test 任务。",
+      "dev_per_domain": "每个领域从官方 val 数据中选择的开发任务数，须为正整数。当前 2 个领域各 2 个，共 4 个任务，每种评测条件均使用这同一子集。它不控制探索初始场景：探索使用该领域在 val 文件中的首个纯领域任务场景。",
+      "test_per_domain": "每个领域从官方 test 数据中选择的测试任务数，须为正整数。当前共 10 个任务，每种条件均评测这些任务。测试前须先完成开发评测并执行 freeze；抽样数量不能超过可用纯领域任务数。"
+    },
+    "adaptation": {
+      "_overview": "先生成探索目标，再让 policy 与环境交互，随后提取和过滤环境规则。此处适配是提示中使用规则，不更新模型权重。",
+      "goals_per_domain": "每个领域合成的探索目标数量，须为正整数；当前每域 10 个、共 20 条探索轨迹。目标按领域一次生成，返回目标数须与此值一致；每个目标均从该领域的探索初始场景独立开始。增加目标通常增加探索、提取的请求量及费用。",
+      "max_steps": "探索时每个用户轮次最多进行的 policy 模型生成次数，须为正整数；当前探索目标各为单轮，所以每个目标最多 20 步。一条模型响应可包含多个工具调用，因此不是工具调用总数上限；停止标记、空调用或解码失败可能提前结束。"
+    },
+    "evaluation": {
+      "max_steps": "开发和测试评测中，每个用户轮次最多进行的 policy 模型生成次数，须为正整数；不是整条多轮任务的总步数。任一轮耗尽 20 步会中止该任务并跳过后续轮次；项目将命中步数上限的任务判为不成功。",
+      "conditions": "配对评测的执行顺序；当前校验要求恰好包含以下三项各一次，不能删减或新增。no_adaptation：不注入学到的规则；gtta_raw：注入从探索轨迹提取的原始规则；gtta_filtered：注入经模型过滤/概括的规则。三组使用相同任务与 policy；规则由预先探索产生，并非在每条评测任务上重新学习。"
+    },
+    "llm": {
+      "base_url": "模型服务基础地址。客户端移除末尾斜杠后追加 /chat/completions；当前实际请求路径为 https://api.openai.com/v1/chat/completions。",
+      "api_key_env": "存放 API 密钥的环境变量名称，不是密钥本身。客户端读取进程环境中的 OPENAI_API_KEY，并在非空时添加 Bearer 认证；不要将真实密钥写入此配置。",
+      "require_api_key": "true 表示缺少或为空的密钥会在发送请求前报错。false 仅取消客户端检查，适用于允许无密钥访问的服务，并不能绕过服务端认证。",
+      "models": {
+        "_overview": "按阶段选择请求中的 model 字符串；程序不自动替换不可用模型。名称和采样配置用于复刻项目所记录的官方设置，不代表当前账号一定有访问权限或能复现论文分数。",
+        "policy": "探索和三种条件下的开发/测试评测都使用此模型，负责根据提示、历史消息和工具反馈产生动作。当前使用带日期的 gpt-4.1-2025-04-14。doctor 连通性检查也使用 policy。",
+        "goals": "探索目标合成模型；按领域读取环境说明和函数文档，生成 goals_per_domain 个目标。当前为 gpt-4o。",
+        "extract": "从有工具交互的探索轨迹中提取环境规则的模型，当前为 gpt-4o；没有工具调用的轨迹不发起提取请求。提取内容仍是模型推断，不能仅凭提取成功就认定规则正确。",
+        "filter": "对同领域提取规则进行过滤和概括的模型，当前为 o3；同时要求返回规则来源 ID。来源可追溯并不等于语义已验证，也不能预先保证过滤后性能更好。gpt-4o 和 o3 都未在此锁定到带日期的快照。"
+      },
+      "temperature": "角色未显式覆盖时使用的默认采样温度。当前 0.001 实际用于 policy，偏向较稳定的输出，但不保证确定性；goals 会覆盖它，extract/filter 则显式省略温度。",
+      "sampling": {
+        "_overview": "按模型角色覆盖采样参数。角色未写 temperature 时继承 llm.temperature；显式写 null 时完全不发送该参数，由服务端决定默认行为。top_p 不从顶层继承，未写或为 null 时均不发送。",
+        "goals.temperature": "目标生成阶段将温度覆盖为 1.0，用于增加目标多样性。",
+        "goals.top_p": "目标生成阶段发送 0.95，表示按累计概率阈值进行 nucleus sampling；其他阶段没有配置 top_p，因此请求中省略。",
+        "extract.temperature": "null 表示请求中不包含 temperature，并不表示温度为 0；此处按项目记录的官方提取设置省略。",
+        "filter.temperature": "null 表示请求中不包含 temperature；此处按项目记录的官方 o3 过滤设置省略。"
+      },
+      "max_tokens": "单次响应的输出 token 限额。null 表示不发送 max_tokens，由服务端限制决定，并非无限输出；调用者可覆盖，例如 doctor 固定传 16。若响应 finish_reason 为 length，客户端会报截断错误；调整配置后应使用新运行目录。",
+      "timeout_seconds": "传给 HTTP 请求的超时秒数，当前为 180；不是整个实验的总时限，也不是包含重试的整体截止时间。",
+      "retries": "每次逻辑调用失败后允许的额外尝试次数；2 表示最多尝试 3 次。对 HTTP 429/500/502/503/504、网络/超时错误，以及不允许为空时的空响应执行重试；其他 HTTP 错误直接终止。评测和探索 policy 允许空响应，因此不会因空响应重试；截断响应也直接报错。重试间有指数退避等待。",
+      "max_requests": "同一运行目录的累计 HTTP 尝试次数上限，当前 3000；所有模型角色共享，失败和重试也占用次数，重启客户端时从 requests.jsonl 已有记录数恢复。它不是 token、金额或单个阶段上限；达到即停止，不能据此推导实际费用。",
+      "ignore_proxy": "true 时使用空 ProxyHandler，禁用 urllib 默认的代理配置，包括其从环境变量等来源发现的代理；false 时使用默认代理发现方式。若访问服务必须经过代理，可在新运行配置中设为 false。"
+    }
+  },
+  "benchmark": {
+    "domains": [
+      "GorillaFileSystem",
+      "VehicleControlAPI"
+    ],
+    "seed": 42,
+    "dev_per_domain": 2,
+    "test_per_domain": 5
+  },
+  "adaptation": {
+    "goals_per_domain": 10,
+    "max_steps": 20
+  },
+  "evaluation": {
+    "max_steps": 20,
+    "conditions": [
+      "no_adaptation",
+      "gtta_raw",
+      "gtta_filtered"
+    ]
+  },
+  "llm": {
+    "base_url": "https://api.openai.com/v1",
+    "api_key_env": "OPENAI_API_KEY",
+    "require_api_key": true,
+    "models": {
+      "policy": "gpt-4.1-2025-04-14",
+      "goals": "gpt-4o",
+      "extract": "gpt-4o",
+      "filter": "o3"
+    },
+    "temperature": 0.001,
+    "sampling": {
+      "goals": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "extract": {
+        "temperature": null
+      },
+      "filter": {
+        "temperature": null
+      }
+    },
+    "max_tokens": null,
+    "timeout_seconds": 180,
+    "retries": 2,
+    "max_requests": 3000,
+    "ignore_proxy": true
+  }
+}

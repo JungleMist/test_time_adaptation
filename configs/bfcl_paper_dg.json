@@ -1,0 +1,36 @@
+{
+  "protocol": "bfcl_paper_dg_v1",
+  "paper": "https://arxiv.org/html/2511.04847v1",
+  "category": "multi_turn_base",
+  "exploration_source": "upstream_artifact",
+  "conditions": ["no_adaptation", "gtta_filtered"],
+  "policies": ["gpt-4.1-2025-04-14", "Qwen/Qwen2.5-14B-Instruct"],
+  "policy_temperature": 0,
+  "qwen": {
+    "base_url": "",
+    "model_path_env": "GTTA_QWEN_MODEL_PATH",
+    "note": "Use the pinned official QwenHandler, original model/tokenizer files and an unmodified vLLM 0.7.3 completions server. PA must be disabled for DG-only."
+  },
+  "llm": {
+    "base_url": "",
+    "api_key_env": "OPENAI_API_KEY",
+    "require_api_key": true,
+    "models": {
+      "policy": "gpt-4.1-2025-04-14",
+      "goals": "gpt-4o",
+      "extract": "gpt-4o",
+      "filter": "o3"
+    },
+    "temperature": 0,
+    "sampling": {
+      "goals": {"temperature": 1.0, "top_p": 0.95},
+      "extract": {"temperature": null},
+      "filter": {"temperature": null}
+    },
+    "max_tokens": null,
+    "timeout_seconds": 180,
+    "retries": 2,
+    "max_requests": 100000,
+    "ignore_proxy": false
+  }
+}

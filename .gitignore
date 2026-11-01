@@ -1,0 +1,12 @@
+.DS_Store
+.venv/
+.venv-paper/
+__pycache__/
+*.pyc
+.env
+secrets.json
+tmp/
+third_party/
+outputs/
+results/
+*.egg-info/

@@ -1,0 +1,125 @@
+import copy
+import time
+from dataclasses import asdict
+
+from .decoding import settings
+from .decoding.flexible import decode as flexible_decode
+
+from .io import digest
+from .decoding.official import decode_calls
+from .upstream import Environment, api_error, docs_for, system_prompt
+
+
+def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_prefix="", decoding=None):
+    """Policy sees only docs, current/past user messages, rules and tool responses.
+
+    Diagnostic state is logged separately and never enters the model messages.
+    """
+    options = settings(decoding)
+    flexible = options["mode"] == "flexible"
+    classes = entry["involved_classes"]
+    documents = docs_for(classes) if flexible else None
+    messages = [{"role": "system", "content": system_prompt(classes, dynamics, exploration)}]
+    log = {"id": entry["id"], "classes": classes, "exploration": exploration,
+           "rules_sha256": digest(dynamics), "rules": dynamics, "decoded": [], "turns": [],
+           "tool_calls": 0, "tool_errors": 0, "decode_errors": 0, "step_limit_hits": 0}
+    log["decoding"] = options
+    log["repair_requests"] = 0
+    started = time.monotonic()
+    with Environment(entry) as env:
+        log["initial_state_diagnostic"] = env.state()
+        for turn_idx, turn in enumerate(entry["question"]):
+            messages.extend(copy.deepcopy(turn))
+            turn_log = {"query": turn, "steps": [], "stop_reason": None}
+            decoded_turn = []
+            for step in range(max_steps):
+                raw = client.complete(messages, "policy", f"{tag_prefix}{entry['id']}/turn{turn_idx}/step{step}",
+                                      allow_empty=True)
+                messages.append({"role": "assistant", "content": raw})
+                item = {"step": step, "assistant": raw}
+                turn_log["steps"].append(item)
+                # Official loop checks the stop marker before decoding, from the second step on.
+                if not flexible and step > 0 and "###STOP" in raw:
+                    turn_log["stop_reason"] = "model_stop"
+                    break
+                if flexible:
+                    result = flexible_decode(raw, documents, options)
+                    item["decode_attempts"] = [{"assistant": raw, **asdict(result)}]
+                    for repair in range(options["repair_attempts"]):
+                        if result.status not in ("format_error", "invalid_arguments"):
+                            break
+                        # No candidate is executed before all parsing and validation pass.
+                        messages.append({"role": "user", "content":
+                            "Format correction: no calls from your previous response were executed. "
+                            + (result.detail or result.error or result.status)
+                            + ". Output only the next call as [function_name(arg=value)]. "
+                            "Quote string arguments and omit explanations. Use ###STOP if finished."})
+                        log["repair_requests"] += 1
+                        raw = client.complete(messages, "policy",
+                            f"{tag_prefix}{entry['id']}/turn{turn_idx}/step{step}/repair{repair + 1}",
+                            allow_empty=True)
+                        messages.append({"role": "assistant", "content": raw})
+                        result = flexible_decode(raw, documents, options)
+                        item["decode_attempts"].append({"assistant": raw, **asdict(result)})
+                    item["decode_status"] = result.status
+                    if result.status != "calls":
+                        turn_log["stop_reason"] = result.status
+                        if result.status in ("format_error", "invalid_arguments"):
+                            log["decode_errors"] += 1
+                            item["decode_error"] = result.detail or result.error
+                        break
+                    calls = result.execution_calls()
+                    item["executed_assistant"] = raw
+                    item["decode_transformations"] = result.transformations
+                else:
+                    try:
+                        calls = decode_calls(raw)
+                    except Exception as e:
+                        # Preserve the official turn-ending semantics.
+                        log["decode_errors"] += 1
+                        item["decode_error"] = str(e)
+                        turn_log["stop_reason"] = "decode_error"
+                        break
+                item["calls"] = calls
+                if not calls:
+                    turn_log["stop_reason"] = "model_stop"
+                    break
+                item["state_before_diagnostic"] = env.state()
+                results, _ = env.execute(calls)
+                item["responses"] = results
+                item["state_after_diagnostic"] = env.state()
+                decoded_turn.append(calls)
+                log["tool_calls"] += len(calls)
+                log["tool_errors"] += sum(api_error(r) for r in results)
+                # Upstream prompting API handlers use role=user for execution feedback.
+                feedback = [{"role": "tool", "name": call, "content": response}
+                            for call, response in zip(calls, results)]
+                messages.append({"role": "user", "content": repr(feedback)})
+            else:
+                log["step_limit_hits"] += 1
+                turn_log["stop_reason"] = "step_limit"
+            log["decoded"].append(decoded_turn)
+            log["turns"].append(turn_log)
+            if turn_log["stop_reason"] == "step_limit":
+                # As in the official runner, reaching the limit aborts the episode.
+                # Pad for the checker without exposing future user messages to the policy.
+                for _ in entry["question"][turn_idx + 1:]:
+                    log["decoded"].append([])
+                    log["turns"].append({"query": [], "steps": [], "stop_reason": "skipped_after_step_limit"})
+                break
+        log["final_state_diagnostic"] = env.state()
+    log["messages"] = messages
+    log["latency_seconds"] = time.monotonic() - started
+    return log
+
+
+def interaction_text(trajectory):
+    """Match official extraction notebook: observations, no privileged state."""
+    lines = [f"Environment: {', '.join(trajectory['classes'])}"]
+    for turn in trajectory["turns"]:
+        lines += ["Goal: " + str(message["content"]) for message in turn["query"]]
+        for step in turn["steps"]:
+            if "responses" in step:
+                lines += [f"Step {step['step'] + 1}:", f"Assistant: {step.get('executed_assistant', step['assistant'])}",
+                          "Environment: " + "\n".join(step["responses"])]
+    return "\n".join(lines)
