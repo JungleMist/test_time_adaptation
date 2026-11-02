@@ -121,7 +121,8 @@ class OfficialAdapterTests(unittest.TestCase):
                 decode_calls(text)
 
     def test_official_prompt_and_empty_dynamics_are_renderable(self):
-        self.assertIn('"GorillaFileSystem": []', system_prompt(["GorillaFileSystem"], {"GorillaFileSystem": []}))
+        self.assertEqual(system_prompt(["GorillaFileSystem"], {"GorillaFileSystem": []}),
+                         system_prompt(["GorillaFileSystem"]))
         self.assertNotIn("environmental dynamics", system_prompt(["GorillaFileSystem"]))
 
     def test_json_array_tolerates_fences_and_trailing_commentary(self):

@@ -7,7 +7,8 @@ from .decoding.flexible import decode as flexible_decode
 
 from .io import digest
 from .decoding.official import decode_calls
-from .upstream import Environment, api_error, docs_for, system_prompt
+from .upstream import (DYNAMICS_PROMPT_VERSION, Environment, api_error, docs_for,
+                       system_prompt, task_dynamics)
 
 
 def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_prefix="", decoding=None):
@@ -19,9 +20,13 @@ def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_
     flexible = options["mode"] == "flexible"
     classes = entry["involved_classes"]
     documents = docs_for(classes) if flexible else None
-    messages = [{"role": "system", "content": system_prompt(classes, dynamics, exploration)}]
+    applied_dynamics = task_dynamics(entry["initial_config"], dynamics) if not exploration else None
+    messages = [{"role": "system", "content": system_prompt(
+        classes, applied_dynamics, exploration, environments=entry["initial_config"])}]
     log = {"id": entry["id"], "classes": classes, "exploration": exploration,
-           "rules_sha256": digest(dynamics), "rules": dynamics, "decoded": [], "turns": [],
+           "rules_sha256": digest(applied_dynamics), "rules": applied_dynamics,
+           "source_rules_sha256": digest(dynamics), "dynamics_prompt_version": DYNAMICS_PROMPT_VERSION,
+           "decoded": [], "turns": [],
            "tool_calls": 0, "tool_errors": 0, "decode_errors": 0, "step_limit_hits": 0}
     log["decoding"] = options
     log["repair_requests"] = 0

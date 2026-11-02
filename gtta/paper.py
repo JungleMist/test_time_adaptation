@@ -24,7 +24,8 @@ from .io import ROOT, append_jsonl, digest, file_hash, read_json, read_jsonl, wr
 from .pipeline import RunIdentityError, cache, source_files
 from .progress import event, run_logging, stage
 from .resilience import VERSION, StageError, TaskAudit, observed_interaction, parse_rules, validate_rules
-from .upstream import BFCL, COMMIT, DOMAINS, VENDOR, ensure_upstream, isolated_grading, prompt, serialize, utils
+from .upstream import (BFCL, COMMIT, DOMAINS, DYNAMICS_PROMPT_VERSION, VENDOR,
+                       ensure_upstream, isolated_grading, prompt, serialize, utils)
 
 GPT = "gpt-4.1-2025-04-14"
 QWEN = "Qwen/Qwen2.5-14B-Instruct"
@@ -296,6 +297,10 @@ class PaperRun:
             write_json(snapshot / "manifest.json", {"identity": self.runtime_identity,
                                                     "pipeline": self.pipeline_metadata()})
         name = f"{VERSION}/{self.backend}/{stage_name}/{task_id}"
+        if stage_name == "evaluation" and self.backend == "flexible":
+            # Fingerprint checks are optional; a new path is required to avoid
+            # silently reusing episodes generated with global rule injection.
+            name = f"{VERSION}/{self.backend}/{stage_name}/{DYNAMICS_PROMPT_VERSION}/{task_id}"
         def checked():
             value = compute()
             if validator:
@@ -554,6 +559,7 @@ class PaperRun:
 
     def pipeline_metadata(self):
         return {"version": VERSION, "decoding": self.decoding,
+                "dynamics_prompt_version": DYNAMICS_PROMPT_VERSION if self.backend == "flexible" else "upstream",
                 "backend": self.backend, "task_failure_isolation": True,
                 "validated_rules": True, "skip_no_evidence": True,
                 "runtime_metadata": f"runtime_metadata/{self.identity}/manifest.json"}

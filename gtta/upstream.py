@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from .io import ROOT, read_jsonl
 
 COMMIT = "24ba3040d3131ca49367ec12898e2150eb31aa5d"
+DYNAMICS_PROMPT_VERSION = "task_dynamics_v2"
 VENDOR = ROOT / "third_party/GTTA"
 BFCL = VENDOR / "BFCLv3/berkeley-function-call-leaderboard"
 DOMAINS = {
@@ -43,19 +44,36 @@ def prompt(name):
     return (BFCL / "prompts" / name).read_text(encoding="utf-8")
 
 
-def system_prompt(classes, dynamics=None, exploration=False):
+def task_dynamics(environments, dynamics):
+    """Select rules in initial_config key order, as the official handler does."""
+    if dynamics is None:
+        return None
+    return {env: dynamics[env] for env in environments if env in dynamics}
+
+
+def dynamics_text(dynamics):
+    """Pinned BFCL serialization: JSON lines per domain, concatenated across domains."""
+    return "".join("\n".join(json.dumps(item) for item in rules)
+                   for rules in (dynamics or {}).values())
+
+
+def system_prompt(classes, dynamics=None, exploration=False, *, environments=None):
     ensure_upstream()
+    # Direct callers default to their documented classes; episodes must supply
+    # initial_config keys, which need not equal involved_classes (e.g. stateless APIs).
+    selected = task_dynamics(classes if environments is None else environments, dynamics)
+    text = dynamics_text(selected) if not exploration else ""
     if exploration:
         from bfcl.constants.exploration_prompts import EXPLORATION_SYSTEM_PROMPT
         template = EXPLORATION_SYSTEM_PROMPT
-    elif dynamics is not None:
+    elif text:
         from bfcl.constants.env_dynamics_prompt import ENV_DYNAMICS_SYSTEM_PROMPT
         template = ENV_DYNAMICS_SYSTEM_PROMPT
     else:
         from bfcl.constants.default_prompts import DEFAULT_SYSTEM_PROMPT
         template = DEFAULT_SYSTEM_PROMPT
     return template.format(functions=json.dumps(docs_for(classes), ensure_ascii=False),
-                           environmental_dynamics=json.dumps(dynamics, ensure_ascii=False))
+                           environmental_dynamics=text)
 
 
 def _resolve_value(node):

@@ -13,7 +13,8 @@ from .client import Client
 from .decoding import settings as decoding_settings
 from .io import ROOT, digest, file_hash, json_array, read_json, read_jsonl, write_json
 from .progress import artifact_name, event, stage
-from .upstream import BFCL, COMMIT, DOMAINS, VENDOR, decode_calls, docs_for, ensure_upstream, grade, prompt
+from .upstream import (BFCL, COMMIT, DOMAINS, DYNAMICS_PROMPT_VERSION, VENDOR,
+                       decode_calls, docs_for, ensure_upstream, grade, prompt)
 
 CONDITIONS = ("no_adaptation", "gtta_raw", "gtta_filtered")
 RULE_FIELDS = ("initial_state", "action_taken", "environmental_dynamics")
@@ -324,7 +325,7 @@ class Pipeline:
                 rules = None if condition == "no_adaptation" else {
                     cls: (raw if condition == "gtta_raw" else filtered)[cls] for cls in entry["involved_classes"]}
                 event("progress", f"evaluate {split}/{condition} {index}/{len(entries)} {entry['id']}")
-                trajectory = self.stage_cache(f"evaluation/{split}/{condition}/{entry['id']}", [entry, rules],
+                trajectory = self.stage_cache(f"evaluation/{DYNAMICS_PROMPT_VERSION}/{split}/{condition}/{entry['id']}", [entry, rules],
                     lambda entry=entry, rules=rules: run_episode(entry, self.client, self.cfg["evaluation"]["max_steps"], dynamics=rules, decoding=self.cfg.get("decoding"),
                                                                tag_prefix=f"evaluate/{split}/{condition}/"))
                 result = grade(entry, trajectory["decoded"], labels[entry["id"]])

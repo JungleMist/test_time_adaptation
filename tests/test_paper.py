@@ -18,7 +18,7 @@ from gtta.paper import (GPT, PaperRun, coverage, exploration_entries, flags,
                         format_interaction, full_entries, jsonable, official_episode, score)
 from gtta.pipeline import cache
 from gtta.client import ModelError
-from gtta.upstream import BFCL, DOMAINS, ensure_upstream, isolated_grading, utils
+from gtta.upstream import BFCL, DOMAINS, ensure_upstream, isolated_grading, system_prompt, utils
 
 HAS_HANDLER_DEPS = all(importlib.util.find_spec(p) for p in ("openai", "overrides", "tree_sitter", "tenacity", "mpmath"))
 
@@ -129,7 +129,8 @@ class OfficialPaperLoopTests(unittest.TestCase):
 
     def test_multidomain_dynamics_use_official_serialization(self):
         entry = next(r for r in full_entries() if len(r["initial_config"]) > 1)
-        dynamics = {c: [{"initial_state": "s", "action_taken": "a", "environmental_dynamics": "probe_" + c}] for c in DOMAINS}
+        dynamics = {c: [{"initial_state": "状态", "action_taken": "a", "environmental_dynamics": f"probe_{c}_{i}"}
+                        for i in range(2)] for c in DOMAINS}
         handler = self.handler(["[]"] * len(entry["question"]))
         with redirect_stdout(io.StringIO()):
             official_episode(entry, handler, dynamics=dynamics)
@@ -138,6 +139,11 @@ class OfficialPaperLoopTests(unittest.TestCase):
             self.assertIn("probe_" + c, system)
         for c in set(DOMAINS) - set(entry["initial_config"]):
             self.assertNotIn("probe_" + c, system)
+        # Compare against a request produced by the actual pinned handler,
+        # including its missing newline between domains and ASCII escaping.
+        local = system_prompt(entry["involved_classes"], dynamics, environments=entry["initial_config"])
+        marker = "Here is a list of environmental dynamics"
+        self.assertEqual(local.split(marker, 1)[1], system.split(marker, 1)[1])
 
     def test_all_200_reference_trajectories_pass_official_checker(self):
         from bfcl.eval_checker.multi_turn_eval.multi_turn_checker import multi_turn_checker
