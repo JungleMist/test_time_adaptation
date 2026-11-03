@@ -1,68 +1,141 @@
-# GTTA baseline：实现映射与复现边界
+# GTTA DG：实现映射、复现协议与结果边界
 
-> **2026-11-01 当前流水线更新：** 鲁棒调用解码已接入 `PaperRun` 的模型替换协议；同时增加规则结构验证、无证据处理和任务级失败隔离。启用方式、与官方循环/评分路径的差异、缓存和失败统计见 [容错流水线差异记录](RESILIENT_PIPELINE.md)。以下历史协议说明不能替代该记录。
+更新日期：2026-11-03。本文依据当前 `gtta/` 实现及 `outputs/vllm_qwen35_9b_reproduction_1102` 的配置、规则、逐题评分、轨迹缓存和摘要核查。当前主流程是完整 BFCLv3 `multi_turn_base` 的模型替换 DG；历史两域小样本实验单独说明。
 
-> **2026-10-30 范围说明：本文记录历史小样本 CLI。** 完整 BFCLv3 DG 的独立入口为 `python -m gtta.paper`，配置 `configs/bfcl_paper_dg.json`；以 [BFCL_PAPER_DG.md](BFCL_PAPER_DG.md) 为准。历史官方模型配置只对齐了部分模型/解码设置，不能据此声称论文协议已经完整复现。
+本项目实现 Project 9 Part 1 的非参数 Dynamics Grounding：探索 → 规则提取 → 规则过滤 → 冻结 → 上下文增强评测。没有更新模型权重，也未把新记忆机制作为 baseline。最新运行使用替代模型和 flexible 解码，不能称为未经修改的官方 runner 或论文原模型分数复现。
 
-> 2026-10-24 更新：固定 10 题测试现已全部完成，三组分别为 6/10、5/10、5/10。下文“未执行最终测试”等表述记录的是 2026-10-19 的历史状态；当前结论以 [10 题测试报告](TEST_RESULTS.md) 为准。
+## 当前协议与入口
 
-本次范围是 Project 9 Part 1：非参数环境 grounding 的可运行复现。实现按官方 GTTA 的 BFCLv3 工作流展开；没有将新记忆机制冒充 baseline。
+| 项目 | 当前完整类别流程 |
+|---|---|
+| 主入口 | `python -m gtta.paper`；`python -m gtta` 根据配置 `protocol` 转发到该入口 |
+| 模型替换协议 | `bfcl_paper_dg_model_substitution_v1`；本地模板为 `configs/local.json` |
+| 原模型协议模板 | `configs/bfcl_paper_dg.json`，要求原模型与服务配置；不能用最新替代模型结果代表该协议 |
+| 评测数据 | 官方完整 `multi_turn_base`，原顺序 200 题：65 题纯域、135 题多域，覆盖 8 域 |
+| 探索输入 | `exploration_source=upstream_artifact`，重放官方分发的 80 条任务，每域 10 条；不重新请求目标生成 |
+| 主对照 | `no_adaptation`、`gtta_filtered`，一个评测模型共 400 个 episode；不含 `gtta_raw` 消融 |
+| 冻结 | 先生成 `evaluation.freeze.json`，再评测；不要求先跑历史 4 题开发集 |
+| 迁移方式 | 评测使用冻结规则，每个任务重置模拟环境和会话；评测期间不更新规则 |
+
+八域为 GorillaFileSystem、MathAPI、MessageAPI、TwitterAPI、TicketAPI、TradingBot、TravelAPI、VehicleControlAPI。完整类别流程不使用历史 4/10 题留出协议，不能将其 200 题结果描述为新的独立测试集泛化结果。
 
 ## 官方代码对应关系
 
-上游固定到 `r2llab/GTTA@24ba3040d3131ca49367ec12898e2150eb31aa5d`。下表上游路径均相对于 `third_party/GTTA/BFCLv3/berkeley-function-call-leaderboard/`。
+上游固定为 `r2llab/GTTA@24ba3040d3131ca49367ec12898e2150eb31aa5d`。下表上游路径相对于 `third_party/GTTA/BFCLv3/berkeley-function-call-leaderboard/`；固定提交不等于已恢复作者产生论文表格时的全部运行环境。
 
-| 环节 | 上游依据 | 本项目入口 |
+| 环节 | 上游依据 | 当前本项目实现 |
 |---|---|---|
-| 探索目标生成 | `notebooks/synthesize_exploration.ipynb`、`prompts/goal_synthesis.txt` | `gtta/pipeline.py::Pipeline.synthesize` |
-| 探索策略 | `bfcl/constants/exploration_prompts.py::EXPLORATION_SYSTEM_PROMPT` | `gtta/agent.py::run_episode(exploration=True)` |
-| 模拟工具执行 | `bfcl/eval_checker/multi_turn_eval/multi_turn_utils.py::execute_multi_turn_func_call` | `gtta/upstream.py::Environment.execute` |
-| 日志转规则 | `notebooks/extract_dynamics.ipynb`、`prompts/env_dynamics.txt` | `gtta/agent.py::interaction_text`、`Pipeline.extract` |
-| 规则过滤 | `prompts/filter_env_dynamics.txt` | `Pipeline.filter` |
-| 无适应／DG 提示词 | `bfcl/constants/default_prompts.py`、`bfcl/constants/env_dynamics_prompt.py` | `gtta/upstream.py::system_prompt` |
-| 工具响应回传格式 | `bfcl/model_handler/utils.py::format_execution_results_prompting` | `run_episode` 中的 `repr([{role, name, content}])` 用户消息 |
-| 多轮状态与响应评估 | `bfcl/eval_checker/multi_turn_eval/multi_turn_checker.py::multi_turn_checker` | `gtta/upstream.py::grade` |
+| 探索任务／可选目标生成 | `data/multi_turn_exploration.json`、`notebooks/synthesize_exploration.ipynb`、`prompts/goal_synthesis.txt` | `paper.exploration_entries`、`PaperRun.synthesize/explore` |
+| 策略推理 | `bfcl/model_handler/base_handler.py`、探索及默认提示词 | official 后端调用原 handler；flexible 后端调用 `agent.run_episode` |
+| 模拟工具执行 | `multi_turn_utils.py::execute_multi_turn_func_call` | flexible 经 `upstream.Environment.execute`；official 经原 handler；均使用真实上游模拟 API |
+| 日志转规则 | `notebooks/extract_dynamics.ipynb`、`prompts/env_dynamics.txt` | `resilience.observed_interaction`、`PaperRun.extract` |
+| 规则过滤 | `prompts/filter_env_dynamics.txt` | `PaperRun.filter`，不追加历史 CLI 的来源 ID 要求 |
+| DG 规则注入 | `base_handler.py` 按初态键选规则；`env_dynamics_prompt.py` | flexible 经 `upstream.task_dynamics/system_prompt`，版本 `task_dynamics_v2` |
+| 工具反馈 | `format_execution_results_prompting` | flexible 将 `repr([{role, name, content}])` 作为用户消息；official 使用对应 handler 格式 |
+| 多轮状态与响应评估 | `multi_turn_checker.py::multi_turn_checker` | `paper.score`；flexible 使用实际执行的调用，不再重新解释原始输出 |
 
-没有使用替代的玩具 API 产生 baseline 分数。两域实际操作来自上游 `gorilla_file_system.py` 和 `vehicle_control.py`；检查器也直接导入，不修改上游文件。
+## 最新运行：Qwen3.5-9B，1102
 
-## 固定协议
+证据目录：`outputs/vllm_qwen35_9b_reproduction_1102`。以下成绩从 `scores/model/*.json` 重新计数，两组任务 ID 和顺序均与官方完整 200 题一致，并与 `summary.json` 一致。
 
-开发子集共 4 题，依次为 `multi_turn_base_12`、`37`、`64`、`66`（实际 ID 均带 `multi_turn_base_` 前缀）。上游开发／测试划分互不重叠，随后按域分层，以 `SHA256([seed, id])` 排序选取前 N 题，种子为 42。清单与原文件哈希写入 split 文件。
+| 条件 | 任务数 | 通过数 | 任务成功率 |
+|---|---:|---:|---:|
+| `no_adaptation` | 200 | 88 | 44.0% |
+| `gtta_filtered` | 200 | 95 | 47.5% |
 
-文件系统探索初态取上游开发任务 `multi_turn_base_3`；车辆探索初态取 `multi_turn_base_66`。只取 `initial_config`，不使用这些任务的问题或答案生成探索目标。每个探索 episode 从同一个域的初态重置。车辆任务 66 同时属于开发评测，因此它的环境实例已在探索期间出现；这是开发数据上的环境适应，不是独立测试泛化结果。原始规则组可能复用实例值，其影响正是过滤消融需要观察的内容。
+过滤 DG 净增加 7 题，即 **+3.5 个百分点**。配对统计为新增通过 18 题、退步 11 题、两组均通过 77 题、两组均失败 94 题。这是一次固定任务运行的观测差异，没有重复运行或单条规则消融，不能据此宣称统计显著、普遍泛化或已确认某条规则的因果作用。
 
-最终 10 题预先固定；没有运行其策略推理、规则提取或评分。最终评估只有在开发评估完成且显式执行 `freeze` 后才允许开始。锁固定运行身份、规则、证据与测试 ID。已经完成的 episode 结果只读复用；更改代码或配置需要新运行目录。
+### 实际运行配置
 
-每个评测任务重置环境和会话，三个条件使用相同模型、温度、任务顺序和步骤预算。规则在评测期间保持不变；没有利用后续任务或标准答案更新规则。
+以该目录的 `config.snapshot.json` 为准：
 
-## 相对论文／官方工作流的调整
+- policy、goals、extract、filter 四个配置角色均为 `qwen3.5-9b`；本次使用分发探索任务，goals 角色配置不表示实际调用过目标生成。
+- OpenAI 兼容 Chat Completions 地址为 `http://127.0.0.1:8001/v1`，无 API key 要求；这与当前 `configs/local.json` 模板中的 `http://127.0.0.1:1234/v1` 不同，不能直接把模板当成本次配置。
+- `policy_temperature=0`；extract/filter 的 temperature 为 `null`，表示请求中省略该参数，不表示服务端必然使用温度 0。`max_tokens=null` 也只是客户端不设输出上限，服务端仍可能有限制。
+- `decoding.mode=flexible`，`repair_attempts=1`。每轮最多 21 个动作生成步骤；格式纠错可额外请求模型，不占动作步数，但计入请求预算。
+- 客户端 timeout 为 180 秒、retries 为 2、max_requests 为 100000；请求保护上限不等于实际请求数或金额预算。
 
-1. **模型与规模不同。** 默认是用户选择的 DeepSeek 后端，四角色同模型；smoke 每域 2 次探索、最多 12 步。论文的多模型、全域配置没有完整复跑。另提供每域 10 次探索的本地服务配置。
-2. **新 CLI，复用环境与评分器。** 没有依赖官方模型注册表和庞大的全部厂商 SDK，也不通过 `bfcl generate` 启动；其 API 接口封装改为 Python 标准库 HTTP。使用官方 prompting 格式，未使用 native function-calling transport。不能声称运行了未经修改的官方 inference runner。
-3. **规范化并校验配置。** 官方 notebook 构造探索数据时的 `initial_config` 包装存在不一致；本实现按执行器契约明确使用 `{class_name: scenario}`，只支持已经核查的两个域。
-4. **调用解码兼容。** 只接受列表中的公开文档函数与字面量参数，允许一个列表包含多个调用；探索时强制单次调用。为适配 DeepSeek，允许唯一有效调用列表前后带说明文字；出现多个独立调用列表则拒绝猜测执行顺序。拒绝属性访问、嵌套 Python 调用和参数解包，然后才交给上游执行器。比官方宽松 AST 解码器覆盖范围小，不用于宣称完全一致的模型解析准确率。错误解码结束当前轮次，保留日志。
-5. **步骤预算。** 按配置精确限制每轮模型查询次数；达到上限终止整个 episode 并记为任务失败。官方代码在 `step_counter > MAXIMUM_STEP_LIMIT` 时退出，存在一轮边界差异。此处预算更明确，已在所有对照中统一。
-6. **证据元数据。** 原始提取仍使用官方三字段 prompt；提取后依据精确调用匹配关联步骤，匹配失败的规则保留并标记 `action_observed=false`，不静默删除。过滤 prompt 只追加 `source_rule_ids` 元数据要求；三字段 baseline 文件不含元数据，仍可供官方 `ENV_DYNAMICS_PATH` 使用。
-7. **规则来源不等于真实性。** 源调用出现过，不代表 LLM 归纳正确；过滤器引用原始 ID，也不代表泛化一定受支持。需要后续人工分析提取错误和迁移错误，当前代码不会伪造“已验证”语义标签。
-8. **观察边界。** 策略只接收函数文档、当前／过去用户消息、工具反馈与指定规则；提取器只接收探索目标及可观察调用反馈。调用前后真实模拟状态单独保存为诊断信息，不输入模型。标准答案仅由评估阶段读取。
-9. **实例隔离。** 上游执行器通过模块全局变量保存实例；本实现为每个 episode 和每次评分创建唯一命名空间，结束时清理，避免运行多组对照时混入旧状态。
+目录名含 `vllm` 不足以证明服务端版本、权重 revision、精度或硬件；这些信息不能由客户端模型 ID 和配置补推。
 
-> **2026-10-25 更新：第 1、3 条所述偏离已改为官方严格实现。** 解码器重写为官方 `default_decode_execute_prompting` + `ast_parse` 语义：bracket 补全与 `strip("[]'")`、属性链函数名、算术 BinOp 参数求值、位置参数丢弃、无函数白名单——未文档函数照常解码、由官方执行器返回错误；`###STOP` 从第二步起按子串在解码前判定；探索不再强制单调用。已与固定上游实现做 22 例差分对比，解码输出与错误判定全部一致。`gtta/client.py` 支持逐角色 `sampling`（`temperature`/`top_p`，`null` 表示从请求中省略）与 `max_tokens: null`。新增 `configs/gpt_official.json` 复刻官方模型阵容与采样：目标生成 gpt-4o（temperature 1.0、top_p 0.95）、policy gpt-4.1-2025-04-14（temperature 0.001，对应 `bfcl generate` 默认值）、提取 gpt-4o、过滤 o3（两者按官方 notebook 不传温度），每域 10 个探索目标、步上限 20、不设 max_tokens。上文第 1、3 条仅描述 2026-10-25 之前的行为；`outputs/deepseek_smoke_v2` 等既有结果基于旧解码器生成，其 `report` 命令仍可读取，但续跑会因源码哈希变化被运行身份检查拒绝，后续实验必须使用新的输出目录。
+### 规则与降级情况
 
-## 指标解释
+| 域 | 原始规则 | 过滤后规则 |
+|---|---:|---:|
+| GorillaFileSystem | 11 | 0 |
+| MathAPI | 15 | 3 |
+| MessageAPI | 17 | 13 |
+| TwitterAPI | 2 | 0 |
+| TicketAPI | 6 | 3 |
+| TradingBot | 34 | 26 |
+| TravelAPI | 1 | 0 |
+| VehicleControlAPI | 3 | 0 |
+| 合计 | 89 | 45 |
 
-- `task_success_rate`：上游 `multi_turn_checker` 的状态与响应检查都通过，且未超出步骤上限。
-- `cumulative_turn_accuracy`：每个对话前缀通过上游检查器的比例。较早错误会影响后续前缀；不是独立轮次准确率。
-- `tool_execution_success_rate`：执行返回没有显式错误的调用比例。调用成功但目标错误仍可能导致任务失败，因此不能代替语义准确率。
-- `transfer_delta`：同任务、同模型、同预算下，规则组与无规则组的成功率之差；对应固定环境规则的迁移。尚不研究任务间在线记忆更新。
-- 成本：逐角色／逐条件请求数、token 和延迟；实际接口未返回的值保留 `null`，不把未知值填成零。费用、服务端 GPU 时间不推断。
+`pipeline_status.json` 与摘要记录：80 条探索均完成；提取阶段 21 条成功、47 条无工具反馈而跳过、10 条解析失败、2 条结构失败；8 域过滤中 4 域成功、4 域解析失败。过滤失败域以空规则继续，不能把这些空规则解释为过滤器确认“没有可泛化知识”。
 
-单次小样本运行只证明工作流可用；若获得真实结果，仍须扩大样本、重复运行并分析失败。报告的首次调用差异是行为关联证据，不构成单条规则的因果归因。
+400 个评测 episode 中 396 个正常产出轨迹缓存，4 个请求失败，均在过滤组（任务 30、68、70、149，完整 ID 带 `multi_turn_base_` 前缀），保留在分母内并记失败。另有基线 3 题、过滤组 2 题因步骤上限记失败；这些属于已产出轨迹的 episode，不能与请求失败重复计数。审计状态 `success` 表示 episode 计算完成，不表示任务答对。
 
-## 后续课程部分
+因此本次 `evaluation_coverage_complete=true`，但 `pipeline_degraded=true`、`empirical_complete=false`。这是完整覆盖的降级运行，不是无异常的全流程复现；两组运行失败不对称也可能影响净差异。论文 GPT-4.1/Qwen2.5-14B 参考值仅为参考，不是本次模型测量值。
 
-本实现为 Part 2 提供规则、来源步骤、反馈和三组交互，便于人工标注环境级／任务级／混合知识。Part 3 的作用范围机制、在线迁移、环境版本变更及 Part 4 的最终研究报告仍是后续研究任务，不在 baseline 验收中提前声称完成。
+## 当前实现的差异与观察边界
 
-## 已完成的真实运行
+1. **探索初态保留官方分发格式。** `PaperRun` 不再使用历史两域 CLI 的 `{class_name: scenario}` 规范化；分发数据的包装不一致及 MessageAPI 场景 quirks 被保留。执行器按类名取初态，缺失时回退默认值，不能宣称所有分发场景均按预期加载。
+2. **两种解码后端。** official 后端调用原 handler 的探索／评测方法；flexible 后端支持唯一调用块、部分 JSON 形式及公开函数参数校验，可在格式错误时请求纠错。候选通过解析和校验前不执行。其停止行为、纠错及执行循环与原 handler 有差异，不能概括为“严格官方解码”。
+3. **规则提取和失败隔离。** 当前提取只输入探索目标、实际动作及工具反馈，可处理单步多工具响应；无反馈则跳过。规则必须是数组且包含非空字符串字段 `initial_state`、`action_taken`、`environmental_dynamics`。结构合法不等于规则语义真实。请求、解析及结构失败按任务隔离，存储／依赖故障和中断仍向外报告。
+4. **策略可见信息。** 模型只见函数文档、当前／历史消息、工具反馈及任务规则；未来轮次在前一轮结束后才加入。隐藏模拟状态单独记为诊断，不进入策略或提取输入。标准答案仅供评分使用。
+5. **实例隔离。** 每个 episode 和评分重放使用独立命名空间并清理，避免上游模块全局实例污染；车辆模拟器的随机状态按 episode 隔离。这不等于远端模型生成完全确定。
 
-`outputs/deepseek_smoke_v2` 保存了 deepseek-flash 的完整开发实验，4 个开发任务的三组对照均完成。详见 [结果与失败分析](BASELINE_RESULTS.md)。早期严格解码器运行被保留在 `outputs/deepseek_strict_decoder_diagnostic`，明确排除出有效 DG 结果。最终任务仍未执行，也未生成最终测试锁。
+### 规则注入修复
+
+当前 flexible 后端按 **`initial_config.keys()`** 的顺序选取规则，不能用 `involved_classes` 代替。非空规则按固定上游逐域扁平 JSON 序列化：域内换行，域间直接拼接。零有效规则采用与基线相同的 system prompt，避免空规则说明本身构成干扰；这是针对上游空字符串占位符异常的明确本地修复。
+
+本次 396 份成功 episode 缓存均记录 `dynamics_prompt_version=task_dynamics_v2`。轨迹 `rules` / `rules_sha256` 表示该任务选中的规则，`source_rules_sha256` 表示输入规则集。旧 `outputs/vllm_qwen35_9b_reproduction` 曾注入全部八域规则，其分组和成本解释见 [规则注入修复审计](DYNAMICS_PROMPT_FIX.md)。新旧两轮的规则集和生成轨迹也不同，不能将成绩差异单独归因于注入修复。
+
+## 运行、冻结与缓存
+
+先执行 `python3 scripts/bootstrap.py` 获取固定上游，客户端依赖见 `requirements-paper.lock.txt`。本项目不负责启动模型服务器。复跑本次设置应从运行快照另存配置，并按实际服务修改地址；修改后属于新的运行配置。下面示例复制快照，但使用新输出目录，避免覆盖本次证据：
+
+```bash
+cp outputs/vllm_qwen35_9b_reproduction_1102/config.snapshot.json configs/local_1102_replay.json
+
+.venv-paper/bin/python -m gtta.paper check \
+  --config configs/local_1102_replay.json --run-dir outputs/local_1102_replay
+
+.venv-paper/bin/python -m gtta.paper run --verify-fingerprints \
+  --config configs/local_1102_replay.json --run-dir outputs/local_1102_replay
+```
+
+`check` 仅检查依赖、配置和覆盖范围，不验证真实服务可用性。`run` 会重新执行探索至评测并产生模型请求；相同配置也不保证重新生成相同规则或成绩。可分阶段执行 `explore` → `extract` → `filter` → `freeze` → `evaluate`，`evaluate` 要求冻结文件存在；`run` 内部执行冻结。完整类别入口不接受历史 `--split dev/test` 协议。
+
+指纹验证**默认关闭**。只有传入 `--verify-fingerprints`，才检查运行身份、缓存输入／内容哈希与冻结输入是否一致；不能再声称源码一变就自动拒绝续跑。正式比较应使用新目录并启用检查。默认调试模式可能复用旧缓存，根目录历史 manifest 也不会自动改写成当前身份；当前执行源码快照另存于 `runtime_metadata/<identity>/`。
+
+flexible 新评测缓存为 `resilient_v1/flexible/evaluation/task_dynamics_v2/`，避免读取注入修复前的 episode；探索、提取和过滤仍使用 `resilient_v1/flexible/` 下各阶段目录。失败不写成功缓存，下次运行会重试；`no_evidence` 来源是已完成探索，没有证据时反复提取不会自动产生新知识。续跑或 `report` 会写出结果文件，历史证据审阅应直接读取现有 JSON，而非对归档目录运行写入命令。
+
+## 产物与指标
+
+| 文件／目录 | 用途 |
+|---|---|
+| `manifest.json`、`config.snapshot.json`、`source_snapshot/`、`requirements.freeze.txt` | 创建运行时的身份、配置、源码与客户端依赖 |
+| `runtime_metadata/<identity>/` | 当前执行身份及源码快照 |
+| `requests.jsonl` | 原始请求消息、响应、模型名、usage、延迟和错误；纠错请求也在其中 |
+| `environment_dynamics.raw.json`、`environment_dynamics.filtered.json` | 原始／过滤规则；不是语义真实性认证 |
+| `resilient_v1/<backend>/` | 各阶段成功缓存；flexible 轨迹含解码、纠错、实际执行调用与诊断状态 |
+| `evaluation.freeze.json` | 规则文件摘要、评测 ID 和流水线元数据；严格比对需启用指纹检查 |
+| `official_results/model/<condition>/BFCL_v3_multi_turn_base_result.json` | 模型替换协议的逐题 JSONL 导出，失败 episode 也保留 |
+| `scores/model/<condition>.json` | 逐题官方评分或明确的流水线／步骤上限失败 |
+| `pipeline_status.json`、`pipeline_status/`、`failures.jsonl` | 当前阶段状态、按后端状态及累计失败历史 |
+| `summary.json` | 覆盖范围、成功率、降级状态与明确分开的论文参考值 |
+
+主指标 `task_success_rate` 来自官方状态与响应检查；flexible 路径还将步骤耗尽标记为失败，运行失败不从分母移除。工具返回没有显式错误，仅是操作诊断，不能代替任务语义正确性。旧 CLI 的 `cumulative_turn_accuracy`、`transfer_delta`、`rules.*.evidence.json` 和 `summary.dev/test.json` 不是当前 `PaperRun` 自动产出的同名指标或产物。
+
+成本按 ledger 中实际可得的请求、token 和延迟统计；未知值不填零，不根据本地服务或模型 ID 推断美元费用、GPU 时间。提示词长度、请求次数、纠错、失败重试和轨迹变化共同影响成本，不能把两组 token 总量差额全部视为规则文本开销。
+
+## 历史两域小样本协议
+
+历史 `Pipeline` 仍保留独立 dev/test 流程，例如 `configs/gpt_official.json`：文件系统与车辆两个纯域，4 题开发、10 题测试，三组为 `no_adaptation`、`gtta_raw`、`gtta_filtered`。它按 SHA256 和种子 42 选择固定任务，探索初态按类名包装，并在过滤时追加 `source_rule_ids` 证据元数据要求。这些行为不能套用到当前完整类别运行。
+
+`outputs/deepseek_smoke_v2` 的开发与固定 10 题测试均已完成，测试成绩为 6/10、5/10、5/10；不再是“尚未运行的留出集”。详见 [历史开发结果](BASELINE_RESULTS.md)、[10 题测试](TEST_RESULTS.md) 和 [Featherless 历史运行](FEATHERLESS_RUN.md)。`configs/deepseek_smoke.json`、`configs/local_qwen.json` 等历史文件名目前不存在，不应继续当作可直接执行的配置示例。
+
+`configs/gpt_official.json` 虽使用原模型家族，仍是历史小样本配置，其 policy 温度为 0.001；完整论文范围模板采用温度 0。两者均不能仅凭模型名声称已经复现论文数字。历史解码与后续 official/flexible 模式的变迁，应以对应运行的源码快照为准。
+
+进一步的容错差异见 [RESILIENT_PIPELINE.md](RESILIENT_PIPELINE.md)，原模型协议的范围与上游 quirks 见 [BFCL_PAPER_DG.md](BFCL_PAPER_DG.md)。这些文档的日期说明属于历史记录，当前实测状态以本文所列运行证据为准。SAGM、参数适应、跨环境版本变化和在线记忆更新不在本次 DG 结果的验证范围内。
