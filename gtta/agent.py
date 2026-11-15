@@ -11,7 +11,8 @@ from .upstream import (DYNAMICS_PROMPT_VERSION, Environment, api_error, docs_for
                        system_prompt, task_dynamics)
 
 
-def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_prefix="", decoding=None):
+def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_prefix="", decoding=None,
+                improve_exploration=False):
     """Policy sees only docs, current/past user messages, rules and tool responses.
 
     Diagnostic state is logged separately and never enters the model messages.
@@ -23,6 +24,15 @@ def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_
     applied_dynamics = task_dynamics(entry["initial_config"], dynamics) if not exploration else None
     messages = [{"role": "system", "content": system_prompt(
         classes, applied_dynamics, exploration, environments=entry["initial_config"])}]
+    if exploration and improve_exploration:
+        messages[0]["content"] += (
+            "\nThis is a simulator experiment. Choose concrete test values for ordinary free-form "
+            "parameters. Obtain object IDs from public tool feedback or the given scenario. "
+            "Use only authentication inputs supplied by the scenario or a public simulator setup. "
+            "If blocked, try a documented prerequisite query when possible. "
+            "Emit one call block like [function_name(arg=value)], without func_name= wrappers."
+        )
+    exploration_reminded = False
     log = {"id": entry["id"], "classes": classes, "exploration": exploration,
            "rules_sha256": digest(applied_dynamics), "rules": applied_dynamics,
            "source_rules_sha256": digest(dynamics), "dynamics_prompt_version": DYNAMICS_PROMPT_VERSION,
@@ -67,6 +77,14 @@ def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_
                         result = flexible_decode(raw, documents, options)
                         item["decode_attempts"].append({"assistant": raw, **asdict(result)})
                     item["decode_status"] = result.status
+                    if (exploration and improve_exploration and not exploration_reminded
+                            and not log["tool_calls"] and result.status == "text_only_end"
+                            and raw.strip() and step + 1 < max_steps):
+                        messages.append({"role": "user", "content":
+                            "No tool feedback has been collected. Try one documented call using "
+                            "available inputs, or explain what blocks the exploration."})
+                        item["exploration_reminder"] = exploration_reminded = True
+                        continue
                     if result.status != "calls":
                         turn_log["stop_reason"] = result.status
                         if result.status in ("format_error", "invalid_arguments"):

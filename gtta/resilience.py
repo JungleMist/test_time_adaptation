@@ -35,7 +35,7 @@ def validate_rules(value):
     return value
 
 
-def parse_rules(text):
+def parse_rule_array(text):
     """Decode one top-level value; never search inside malformed JSON or errors."""
     text = text.strip()
     fences = [] if text.startswith(("[", "{")) else list(re.finditer(r"```(?:json)?\s*\n?(.*?)```", text, re.DOTALL))
@@ -57,7 +57,13 @@ def parse_rules(text):
     tail = text[end:].lstrip()
     if tail.startswith(("[", "{")):
         raise StageError("parse_error", "Multiple top-level JSON values")
-    return validate_rules(value)
+    if not isinstance(value, list):
+        raise StageError("parse_error", "Expected a rule array, not an error object or scalar")
+    return value
+
+
+def parse_rules(text):
+    return validate_rules(parse_rule_array(text))
 
 
 def observed_interaction(record, environment):

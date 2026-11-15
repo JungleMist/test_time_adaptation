@@ -1,0 +1,48 @@
+{
+  "protocol": "bfcl_dg_evidence_abc_v1",
+  "paper": "https://arxiv.org/html/2511.04847v1",
+  "category": "multi_turn_base",
+  "exploration_source": "upstream_artifact",
+  "conditions": [
+    "no_adaptation",
+    "gtta_raw",
+    "gtta_evidence_filtered"
+  ],
+  "policies": [
+    "qwen3.5-9b"
+  ],
+  "policy_temperature": 0,
+  "llm": {
+    "base_url": "http://127.0.0.1:1234/v1",
+    "api_key_env": null,
+    "require_api_key": false,
+    "models": {
+      "policy": "qwen3.5-9b",
+      "goals": "qwen3.5-9b",
+      "extract": "qwen3.5-9b",
+      "filter": "qwen3.5-9b"
+    },
+    "temperature": 0,
+    "sampling": {
+      "goals": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "extract": {
+        "temperature": 0
+      },
+      "filter": {
+        "temperature": 0
+      }
+    },
+    "max_tokens": null,
+    "timeout_seconds": 180,
+    "retries": 2,
+    "max_requests": 100000,
+    "ignore_proxy": false
+  },
+  "decoding": {
+    "mode": "flexible",
+    "repair_attempts": 1
+  }
+}

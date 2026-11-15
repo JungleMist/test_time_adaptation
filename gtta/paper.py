@@ -31,13 +31,16 @@ GPT = "gpt-4.1-2025-04-14"
 QWEN = "Qwen/Qwen2.5-14B-Instruct"
 DEFAULT_CONFIG = ROOT / "configs/bfcl_paper_dg.json"
 SUBSTITUTION = "bfcl_paper_dg_model_substitution_v1"
+ABC_PROTOCOL = "bfcl_dg_evidence_abc_v1"
+SUBSTITUTION_PROTOCOLS = (SUBSTITUTION, ABC_PROTOCOL)
+ABC_CONDITIONS = ("no_adaptation", "gtta_raw", "gtta_evidence_filtered")
 PACKAGES = ("openai", "overrides", "tenacity", "tree-sitter", "tree-sitter-java",
             "tree-sitter-javascript", "mpmath", "requests", "tqdm", "transformers")
 
 
 def validate(cfg):
-    substitute = cfg.get("protocol") == SUBSTITUTION
-    if cfg.get("protocol") not in ("bfcl_paper_dg_v1", SUBSTITUTION) or cfg.get("category") != "multi_turn_base":
+    substitute = cfg.get("protocol") in SUBSTITUTION_PROTOCOLS
+    if cfg.get("protocol") not in ("bfcl_paper_dg_v1", *SUBSTITUTION_PROTOCOLS) or cfg.get("category") != "multi_turn_base":
         raise ValueError("Paper DG requires the complete multi_turn_base category")
     if cfg.get("exploration_source") not in ("upstream_artifact", "resynthesized"):
         raise ValueError("Unknown exploration source")
@@ -47,8 +50,12 @@ def validate(cfg):
         raise ValueError(f"policies must match {source}: expected {expected!r}, got {cfg.get('policies')!r}")
     if not substitute and cfg.get("policy_temperature") != 0:
         raise ValueError(f"policy_temperature must be 0, got {cfg.get('policy_temperature')!r}")
-    if cfg.get("conditions") != ["no_adaptation", "gtta_filtered"]:
-        raise ValueError("Main paper comparison is no_adaptation versus filtered DG")
+    abc = cfg["protocol"] == ABC_PROTOCOL
+    if abc and (cfg.get("exploration_source") != "upstream_artifact" or cfg.get("policy_temperature") != 0):
+        raise ValueError("ABC requires the published exploration tasks and policy temperature 0")
+    conditions = list(ABC_CONDITIONS) if abc else ["no_adaptation", "gtta_filtered"]
+    if cfg.get("conditions") != conditions:
+        raise ValueError(f"Conditions must be {conditions}")
     llm = cfg["llm"]
     if (not substitute and llm["models"] != {"policy": GPT, "goals": "gpt-4o", "extract": "gpt-4o", "filter": "o3"}) or (
         set(llm["models"]) != {"policy", "goals", "extract", "filter"} or
@@ -64,6 +71,12 @@ def validate(cfg):
     if not substitute and llm["api_key_env"] != "OPENAI_API_KEY":
         raise ValueError("Official OpenAIHandler reads OPENAI_API_KEY")
     decoding = decoding_settings(cfg.get("decoding"))
+    if abc and (decoding["mode"] != "flexible" or decoding["repair_attempts"] != 1
+                or llm.get("extra_body")
+                or any(llm.get("sampling", {}).get(role, {}).get("temperature") != 0
+                       for role in ("extract", "filter"))
+                or "temperature" in llm.get("sampling", {}).get("policy", {})):
+        raise ValueError("ABC requires flexible decoding with one repair and fixed stage temperatures")
     if not substitute and decoding["mode"] != "official":
         raise ValueError("Paper-aligned runs require the original decoder without recovery/repair")
 
@@ -81,7 +94,7 @@ def load_config(path):
 def policy_slug(cfg, policy):
     if policy not in cfg["policies"]:
         raise ValueError("Policy is not configured for this run")
-    return "model" if cfg["protocol"] == SUBSTITUTION else ("gpt41" if policy == GPT else "qwen25_14b")
+    return "model" if cfg["protocol"] in SUBSTITUTION_PROTOCOLS else ("gpt41" if policy == GPT else "qwen25_14b")
 
 
 def full_entries():
@@ -233,15 +246,19 @@ def score(record, entry, ground_truth, decoder):
 
 
 class PaperRun:
+    evidence_experiment = False
+
     def __init__(self, config_path, run_dir, verify_fingerprints=False):
         self.verify_fingerprints = verify_fingerprints
         self.cfg = load_config(config_path)
         validate(self.cfg)
-        self.substitution = self.cfg["protocol"] == SUBSTITUTION
+        if (self.cfg["protocol"] == ABC_PROTOCOL) != self.evidence_experiment:
+            raise ValueError("Use the ABC runner for the evidence experiment configuration")
+        self.substitution = self.cfg["protocol"] in SUBSTITUTION_PROTOCOLS
         self.decoding = decoding_settings(self.cfg.get("decoding"))
         self.backend = self.decoding["mode"]
         self.coverage = coverage()
-        self.coverage["evaluation_episodes"] = 200 * 2 * len(self.cfg["policies"])
+        self.coverage["evaluation_episodes"] = 200 * len(self.cfg["conditions"]) * len(self.cfg["policies"])
         ensure_upstream()
         commit = subprocess.check_output(["git", "-C", str(VENDOR), "rev-parse", "HEAD"], text=True).strip()
         dirty = subprocess.check_output(["git", "-C", str(VENDOR), "status", "--porcelain", "--untracked-files=no"], text=True)
@@ -337,7 +354,8 @@ class PaperRun:
         client = Client(cfg, self.ledger)
         try:
             trajectory = run_episode(entry, client, 21, dynamics=dynamics, exploration=exploration,
-                                     tag_prefix=self.current_tag.rsplit("/", 1)[0] + "/", decoding=self.decoding)
+                                     tag_prefix=self.current_tag.rsplit("/", 1)[0] + "/", decoding=self.decoding,
+                                     improve_exploration=exploration and self.cfg["protocol"] == ABC_PROTOCOL)
         finally:
             self.client.total_requests = client.total_requests
         result = [["[" + ", ".join(s["calls"]) + "]" if s.get("calls") else s["assistant"]
@@ -361,7 +379,7 @@ class PaperRun:
             value = {"coverage": self.coverage, "packages": deps, "blockers": blockers,
                      "model_availability_checked": False, "paid_requests_sent": 0,
                      "estimated_dollar_cost": None, "empirical_complete": False,
-                     "protocol": SUBSTITUTION, "paper_original_models": False}
+                     "protocol": self.cfg["protocol"], "paper_original_models": False}
             write_json(self.run / "preflight.json", value)
             return value
         model_path = os.environ.get(self.cfg["qwen"]["model_path_env"])
@@ -581,6 +599,14 @@ class PaperRun:
         write_json(path, value)
         return value
 
+    def evaluation_order(self, entries):
+        for condition in self.cfg["conditions"]:
+            for index, entry in enumerate(entries, 1):
+                yield index, entry, condition
+
+    def evaluation_rules(self):
+        return {"gtta_filtered": read_json(self.run / "environment_dynamics.filtered.json")}
+
     @stage
     def evaluate(self, policies):
         lock_path = self.run / "evaluation.freeze.json"
@@ -589,35 +615,37 @@ class PaperRun:
         lock = read_json(lock_path)
         if self.verify_fingerprints and lock != self.frozen_inputs():
             raise ValueError("Frozen inputs changed")
-        rules = read_json(self.run / "environment_dynamics.filtered.json")
+        rule_sets = self.evaluation_rules()
         labels = {r["id"]: r["ground_truth"] for r in read_jsonl(BFCL / "data/possible_answer/BFCL_v3_multi_turn_base.json")}
         for policy in policies:
             slug = policy_slug(self.cfg, policy)
-            for condition in self.cfg["conditions"]:
-                records, scores = [], []
-                entries = full_entries()
-                for index, entry in enumerate(entries, 1):
-                    event("progress", f"evaluate {slug}/{condition} {index}/{len(entries)} {entry['id']}")
-                    dynamics = rules if condition == "gtta_filtered" else None
-                    self.current_tag = f"evaluate/{slug}/{condition}/{entry['id']}"
-                    task_id = f"{slug}/{condition}/{entry['id']}"
-                    record = self.task("evaluation", task_id, [entry, dynamics, self.decoding],
-                        lambda entry=entry, dynamics=dynamics: self.episode(entry, policy, dynamics=dynamics))
-                    if record is None:
-                        record = {"id": entry["id"], "result": [[] for _ in entry["question"]],
-                                  "runtime_failure": True}
-                        result = {"valid": False, "error_type": "pipeline:episode_error"}
-                    else:
-                        try:
-                            # Flexible records are scored from the exact executed calls.
-                            from .decoding.official import decode_calls
-                            result = score(record, entry, labels[entry["id"]], decode_calls)
-                        except (ValueError, RuntimeError, KeyError, TypeError) as exc:
-                            result = {"valid": False, "error_type": "pipeline:grading_error"}
-                            self.audit.record("evaluation", task_id, "grading_error", error=str(exc))
-                    records.append(record)
-                    scores.append({"id": entry["id"], **result})
-                    event("score", f"{self.current_tag}; valid={scores[-1]['valid']}")
+            conditions = self.cfg["conditions"]
+            outputs = {condition: ([], []) for condition in conditions}
+            entries = full_entries()
+            for index, entry, condition in self.evaluation_order(entries):
+                records, scores = outputs[condition]
+                event("progress", f"evaluate {slug}/{condition} {index}/{len(entries)} {entry['id']}")
+                dynamics = rule_sets.get(condition)
+                self.current_tag = f"evaluate/{slug}/{condition}/{entry['id']}"
+                task_id = f"{slug}/{condition}/{entry['id']}"
+                record = self.task("evaluation", task_id, [entry, dynamics, self.decoding],
+                    lambda entry=entry, dynamics=dynamics: self.episode(entry, policy, dynamics=dynamics))
+                if record is None:
+                    record = {"id": entry["id"], "result": [[] for _ in entry["question"]],
+                              "runtime_failure": True}
+                    result = {"valid": False, "error_type": "pipeline:episode_error"}
+                else:
+                    try:
+                        # Flexible records are scored from the exact executed calls.
+                        from .decoding.official import decode_calls
+                        result = score(record, entry, labels[entry["id"]], decode_calls)
+                    except (ValueError, RuntimeError, KeyError, TypeError) as exc:
+                        result = {"valid": False, "error_type": "pipeline:grading_error"}
+                        self.audit.record("evaluation", task_id, "grading_error", error=str(exc))
+                records.append(record)
+                scores.append({"id": entry["id"], **result})
+                event("score", f"{self.current_tag}; valid={scores[-1]['valid']}")
+            for condition, (records, scores) in outputs.items():
                 target = self.run / f"official_results/{slug}/{condition}/BFCL_v3_multi_turn_base_result.json"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
@@ -638,7 +666,7 @@ class PaperRun:
                         raise ValueError("Incomplete or mismatched main-result coverage")
                     results[slug][condition] = {"tasks": 200, "successes": sum(bool(r["valid"]) for r in rows),
                                                "task_success_rate": sum(bool(r["valid"]) for r in rows) / 200}
-        complete = all(len(group) == 2 for group in results.values())
+        complete = all(len(group) == len(self.cfg["conditions"]) for group in results.values())
         value = {"results": results, "empirical_complete": complete and not self.audit.degraded(),
                  "evaluation_coverage_complete": complete, "pipeline_degraded": self.audit.degraded(),
                  "pipeline_counts": self.audit.data.get("counts", {}),
@@ -663,9 +691,13 @@ def main(argv=None):
     if args.run_dir is None:
         args.run_dir = ROOT / "outputs" / args.config.stem
     try:
-        run = PaperRun(args.config, args.run_dir, verify_fingerprints=args.verify_fingerprints)
+        runner = PaperRun
+        if load_config(args.config).get("protocol") == ABC_PROTOCOL:
+            from .evidence_abc import EvidenceRun
+            runner = EvidenceRun
+        run = runner(args.config, args.run_dir, verify_fingerprints=args.verify_fingerprints)
         with run_logging(run.run, args.command):
-            event("run", f"fingerprint verification={args.verify_fingerprints}")
+            event("run", f"fingerprint verification={args.verify_fingerprints or runner is not PaperRun}")
             if args.command in ("prepare", "check"):
                 result = run.check()
             elif args.command in ("run", "evaluate"):
