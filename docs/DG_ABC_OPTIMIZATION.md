@@ -1,6 +1,6 @@
 # DG 优化与 A/B/C 三条件实验方案
 
-日期：2026-11-15。状态：三条件代码已实现，真实模型运行暂缓。现有结果作为问题诊断依据，不追加历史实验可行性验证。
+更新日期：2026-11-17。两次真实运行在冻结前中止，修复版已离线验证并准备恢复目录。
 
 ## 研究问题与核心瓶颈
 
@@ -77,15 +77,32 @@ B 与 C 共用探索轨迹、原始规则、policy、解码和规则注入模板
 
 ## 配置与运行
 
-实验配置 `configs/qwen35_9b_dg_abc.json` 基于 `configs/local.json`。四个模型角色均为 `qwen3.5-9b`，服务地址为 `http://127.0.0.1:1234/v1`。新协议强制校验运行指纹。探索、提取或过滤出现技术失败时，先保留记录和成功缓存，修复故障后在同一运行目录重试。无反馈探索单独记录。成功冻结后，变更规则或证据文件会阻止后续评测。
+实验配置 `configs/qwen35_9b_dg_abc.json` 基于 `configs/local.json`。四个模型角色均为 `qwen3.5-9b`，当前服务地址为 `http://127.0.0.1:8001/v1`，配置通过聊天模板参数关闭 thinking。新协议强制校验运行指纹。探索、提取或过滤出现技术失败时，先保留记录和成功缓存，修复故障后在同一运行目录重试。无反馈探索单独记录。成功冻结后，变更规则或证据文件会阻止后续评测。
 
-以下命令用于后续启动完整实验。目前尚未连接模型服务或执行该命令。
+以下命令用于从新目录启动完整实验。恢复已中断的实验请使用后面的恢复命令。
 
 ```bash
 .venv-paper/bin/python -m gtta.paper run \
   --config configs/qwen35_9b_dg_abc.json \
-  --run-dir outputs/qwen35_9b_dg_abc_first \
+  --run-dir outputs/qwen35_9b_dg_abc_new \
   --verify-fingerprints
 ```
 
 `run` 先冻结共享证据和 B/C 规则，再按 ABC、BCA、CAB 三种顺序轮换逐题评测。也可将命令拆为 `freeze`、`evaluate`，使用相同配置和运行目录。来源引用保存在 `exploration.evidence.json` 与 `rules.raw.evidence.json`，过滤决定保存在 `rules.filtered.evidence.json`。逐题结果和评测轨迹分别位于 `scores/model/` 和 `official_results/model/`，`summary.json` 汇总差值、失败类型、规则用量及请求成本。规则正文长度按注入文本的 UTF-8 字节统计，token 用量来自模型请求日志。
+
+## 恢复关闭 thinking 后的中断实验
+
+`qwen35_9b_dg_abc_nothink` 的过滤失败来自规则 ID 遗漏、重复以及缺少决策理由。过滤现在按动作排序后每批最多处理 6 条规则，以短 ID 请求模型，校验后恢复原始 ID。每批允许一次格式修复，仍有结构错误时将批次对半拆分。每条原始规则仍需恰好对应一个决策，单条规则无法完成校验时仍会阻止冻结。语义合并限于同一批次。
+
+修复后的源码指纹不同。可以用离线 `prepare` 把旧目录中通过校验的探索和提取缓存导入新目录。导入记录会随规则一起冻结。新运行的请求统计只计入该目录内的请求，历史导入成本另查原始日志。
+
+```bash
+.venv-paper/bin/python -m gtta.paper prepare \
+  --config configs/qwen35_9b_dg_abc.json \
+  --run-dir outputs/qwen35_9b_dg_abc_nothink_batched \
+  --reuse-adaptation-from outputs/qwen35_9b_dg_abc_nothink
+
+.venv-paper/bin/python -m gtta.paper run \
+  --config configs/qwen35_9b_dg_abc.json \
+  --run-dir outputs/qwen35_9b_dg_abc_nothink_batched
+```

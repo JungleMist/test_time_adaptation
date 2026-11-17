@@ -689,6 +689,8 @@ def main(argv=None):
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--policy", choices=["all", "gpt41", "qwen25_14b", "model"], default="all")
     parser.add_argument("--verify-fingerprints", action="store_true", help="Verify run identity, cache hashes and frozen inputs (disabled by default for debugging)")
+    parser.add_argument("--reuse-adaptation-from", type=Path,
+                        help="During ABC prepare, verify and import exploration/extraction caches")
     args = parser.parse_args(argv)
     if args.run_dir is None:
         args.run_dir = ROOT / "outputs" / args.config.stem
@@ -697,11 +699,16 @@ def main(argv=None):
         if load_config(args.config).get("protocol") == ABC_PROTOCOL:
             from .evidence_abc import EvidenceRun
             runner = EvidenceRun
+        if args.reuse_adaptation_from and (runner is PaperRun or args.command != "prepare"):
+            raise ValueError("--reuse-adaptation-from requires prepare with an ABC config")
         run = runner(args.config, args.run_dir, verify_fingerprints=args.verify_fingerprints)
         with run_logging(run.run, args.command):
             event("run", f"fingerprint verification={args.verify_fingerprints or runner is not PaperRun}")
             if args.command in ("prepare", "check"):
                 result = run.check()
+                if args.reuse_adaptation_from:
+                    imported = run.reuse_adaptation(args.reuse_adaptation_from)
+                    result["adaptation_import"] = imported["imported"]
             elif args.command in ("run", "evaluate"):
                 policies = run.cfg["policies"] if args.policy in ("all", "model") else [GPT if args.policy == "gpt41" else QWEN]
                 for policy in policies:
