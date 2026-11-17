@@ -71,8 +71,10 @@ def validate(cfg):
     if not substitute and llm["api_key_env"] != "OPENAI_API_KEY":
         raise ValueError("Official OpenAIHandler reads OPENAI_API_KEY")
     decoding = decoding_settings(cfg.get("decoding"))
+    # extra_body stays forbidden except for chat-template flags (e.g. disabling the
+    # substitute model's thinking mode), which never touch controlled sampling settings.
     if abc and (decoding["mode"] != "flexible" or decoding["repair_attempts"] != 1
-                or llm.get("extra_body")
+                or set(llm.get("extra_body") or {}) - {"chat_template_kwargs"}
                 or any(llm.get("sampling", {}).get(role, {}).get("temperature") != 0
                        for role in ("extract", "filter"))
                 or "temperature" in llm.get("sampling", {}).get("policy", {})):

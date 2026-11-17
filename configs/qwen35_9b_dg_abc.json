@@ -13,7 +13,7 @@
   ],
   "policy_temperature": 0,
   "llm": {
-    "base_url": "http://127.0.0.1:1234/v1",
+    "base_url": "http://127.0.0.1:8001/v1",
     "api_key_env": null,
     "require_api_key": false,
     "models": {
@@ -39,6 +39,7 @@
     "timeout_seconds": 180,
     "retries": 2,
     "max_requests": 100000,
+    "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
     "ignore_proxy": false
   },
   "decoding": {

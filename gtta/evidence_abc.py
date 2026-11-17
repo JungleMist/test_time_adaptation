@@ -53,6 +53,8 @@ def validate_evidence(rules, observed):
         if not isinstance(refs, list) or not refs:
             raise StageError("schema_error", "Each rule must cite at least one observation")
         for ref in refs:
+            if isinstance(ref, dict) and "quote" not in ref and isinstance(ref.get("feedback_quote"), str):
+                ref["quote"] = ref.pop("feedback_quote")  # substitute models name the quote field naturally
             key = ref.get("source_id") if isinstance(ref, dict) else None
             quote = ref.get("quote") if isinstance(ref, dict) else None
             if (not isinstance(key, str) or key not in observed
