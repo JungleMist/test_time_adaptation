@@ -1,0 +1,54 @@
+{
+  "protocol": "bfcl_raw_repeat_recovery_v1",
+  "paper": "https://arxiv.org/html/2511.04847v1",
+  "category": "multi_turn_base",
+  "exploration_source": "upstream_artifact",
+  "conditions": [
+    "gtta_raw",
+    "gtta_raw_recovery"
+  ],
+  "policies": [
+    "qwen3.5-9b"
+  ],
+  "policy_temperature": 0,
+  "llm": {
+    "base_url": "http://127.0.0.1:8001/v1",
+    "api_key_env": null,
+    "require_api_key": false,
+    "models": {
+      "policy": "qwen3.5-9b",
+      "goals": "qwen3.5-9b",
+      "extract": "qwen3.5-9b",
+      "filter": "qwen3.5-9b"
+    },
+    "temperature": 0,
+    "sampling": {
+      "goals": {
+        "temperature": 1.0,
+        "top_p": 0.95
+      },
+      "extract": {
+        "temperature": 0
+      },
+      "filter": {
+        "temperature": 0
+      }
+    },
+    "max_tokens": null,
+    "timeout_seconds": 180,
+    "retries": 2,
+    "max_requests": 100000,
+    "extra_body": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
+    "ignore_proxy": false
+  },
+  "decoding": {
+    "mode": "flexible",
+    "repair_attempts": 1
+  },
+  "source_run": "outputs/qwen35_9b_dg_abc_nothink_batched",
+  "raw_rules_sha256": "355425efe1f531999554e88fbdca3f34ff7c82cfdec69336b66414bc9cb60596"
+}

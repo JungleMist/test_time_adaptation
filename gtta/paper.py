@@ -32,7 +32,9 @@ QWEN = "Qwen/Qwen2.5-14B-Instruct"
 DEFAULT_CONFIG = ROOT / "configs/bfcl_paper_dg.json"
 SUBSTITUTION = "bfcl_paper_dg_model_substitution_v1"
 ABC_PROTOCOL = "bfcl_dg_evidence_abc_v1"
-SUBSTITUTION_PROTOCOLS = (SUBSTITUTION, ABC_PROTOCOL)
+RECOVERY_PROTOCOL = "bfcl_raw_repeat_recovery_v1"
+RECOVERY_CONDITIONS = ("gtta_raw", "gtta_raw_recovery")
+SUBSTITUTION_PROTOCOLS = (SUBSTITUTION, ABC_PROTOCOL, RECOVERY_PROTOCOL)
 ABC_CONDITIONS = ("no_adaptation", "gtta_raw", "gtta_evidence_filtered")
 PACKAGES = ("openai", "overrides", "tenacity", "tree-sitter", "tree-sitter-java",
             "tree-sitter-javascript", "mpmath", "requests", "tqdm", "transformers")
@@ -54,6 +56,8 @@ def validate(cfg):
     if abc and (cfg.get("exploration_source") != "upstream_artifact" or cfg.get("policy_temperature") != 0):
         raise ValueError("ABC requires the published exploration tasks and policy temperature 0")
     conditions = list(ABC_CONDITIONS) if abc else ["no_adaptation", "gtta_filtered"]
+    if cfg["protocol"] == RECOVERY_PROTOCOL:
+        conditions = list(RECOVERY_CONDITIONS)
     if cfg.get("conditions") != conditions:
         raise ValueError(f"Conditions must be {conditions}")
     llm = cfg["llm"]
@@ -73,7 +77,7 @@ def validate(cfg):
     decoding = decoding_settings(cfg.get("decoding"))
     # extra_body stays forbidden except for chat-template flags (e.g. disabling the
     # substitute model's thinking mode), which never touch controlled sampling settings.
-    if abc and (decoding["mode"] != "flexible" or decoding["repair_attempts"] != 1
+    if (abc or cfg["protocol"] == RECOVERY_PROTOCOL) and (decoding["mode"] != "flexible" or decoding["repair_attempts"] != 1
                 or set(llm.get("extra_body") or {}) - {"chat_template_kwargs"}
                 or any(llm.get("sampling", {}).get(role, {}).get("temperature") != 0
                        for role in ("extract", "filter"))
@@ -249,6 +253,7 @@ def score(record, entry, ground_truth, decoder):
 
 class PaperRun:
     evidence_experiment = False
+    recovery_experiment = False
 
     def __init__(self, config_path, run_dir, verify_fingerprints=False):
         self.verify_fingerprints = verify_fingerprints
@@ -256,6 +261,8 @@ class PaperRun:
         validate(self.cfg)
         if (self.cfg["protocol"] == ABC_PROTOCOL) != self.evidence_experiment:
             raise ValueError("Use the ABC runner for the evidence experiment configuration")
+        if (self.cfg["protocol"] == RECOVERY_PROTOCOL) != self.recovery_experiment:
+            raise ValueError("Use the repeat recovery runner with its own configuration")
         self.substitution = self.cfg["protocol"] in SUBSTITUTION_PROTOCOLS
         self.decoding = decoding_settings(self.cfg.get("decoding"))
         self.backend = self.decoding["mode"]
@@ -343,7 +350,7 @@ class PaperRun:
                           cache=name + ".json", **({"rule_count": len(value)} if isinstance(value, list) else {}))
         return value
 
-    def episode(self, entry, policy, handler=None, exploration=False, dynamics=None):
+    def episode(self, entry, policy, handler=None, exploration=False, dynamics=None, repeat_recovery=False):
         if self.backend == "official":
             if handler is None:
                 if policy not in self.handlers:
@@ -357,7 +364,8 @@ class PaperRun:
         try:
             trajectory = run_episode(entry, client, 21, dynamics=dynamics, exploration=exploration,
                                      tag_prefix=self.current_tag.rsplit("/", 1)[0] + "/", decoding=self.decoding,
-                                     improve_exploration=exploration and self.cfg["protocol"] == ABC_PROTOCOL)
+                                     improve_exploration=exploration and self.cfg["protocol"] == ABC_PROTOCOL,
+                                     **({"repeat_recovery": True} if repeat_recovery else {}))
         finally:
             self.client.total_requests = client.total_requests
         result = [["[" + ", ".join(s["calls"]) + "]" if s.get("calls") else s["assistant"]
@@ -631,7 +639,8 @@ class PaperRun:
                 self.current_tag = f"evaluate/{slug}/{condition}/{entry['id']}"
                 task_id = f"{slug}/{condition}/{entry['id']}"
                 record = self.task("evaluation", task_id, [entry, dynamics, self.decoding],
-                    lambda entry=entry, dynamics=dynamics: self.episode(entry, policy, dynamics=dynamics))
+                    lambda entry=entry, dynamics=dynamics: self.episode(entry, policy, dynamics=dynamics,
+                        **({"repeat_recovery": True} if condition == "gtta_raw_recovery" else {})))
                 if record is None:
                     record = {"id": entry["id"], "result": [[] for _ in entry["question"]],
                               "runtime_failure": True}
@@ -696,10 +705,16 @@ def main(argv=None):
         args.run_dir = ROOT / "outputs" / args.config.stem
     try:
         runner = PaperRun
-        if load_config(args.config).get("protocol") == ABC_PROTOCOL:
+        protocol = load_config(args.config).get("protocol")
+        if protocol == ABC_PROTOCOL:
             from .evidence_abc import EvidenceRun
             runner = EvidenceRun
-        if args.reuse_adaptation_from and (runner is PaperRun or args.command != "prepare"):
+        if protocol == RECOVERY_PROTOCOL:
+            from .repeat_recovery import RecoveryRun
+            runner = RecoveryRun
+            if args.command not in ("check", "prepare", "freeze", "evaluate", "run", "report"):
+                raise ValueError("Recovery evaluation uses frozen raw rules")
+        if args.reuse_adaptation_from and (protocol != ABC_PROTOCOL or args.command != "prepare"):
             raise ValueError("--reuse-adaptation-from requires prepare with an ABC config")
         run = runner(args.config, args.run_dir, verify_fingerprints=args.verify_fingerprints)
         with run_logging(run.run, args.command):

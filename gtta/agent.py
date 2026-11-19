@@ -11,8 +11,22 @@ from .upstream import (DYNAMICS_PROMPT_VERSION, Environment, api_error, docs_for
                        system_prompt, task_dynamics)
 
 
+RECOVERY_HINT = ("The last three tool steps repeated the same calls and returned the same results. "
+                 "Use the results already available. If the current request is complete, answer it. "
+                 "Otherwise choose a next action that advances the request.")
+
+
+def repeated_step(steps):
+    if len(steps) < 3:
+        return False
+    last = steps[-1]
+    return bool(last.get("calls") and last.get("responses") and
+                all(s.get("calls") == last["calls"] and s.get("responses") == last["responses"]
+                    for s in steps[-3:-1]))
+
+
 def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_prefix="", decoding=None,
-                improve_exploration=False):
+                improve_exploration=False, repeat_recovery=False):
     """Policy sees only docs, current/past user messages, rules and tool responses.
 
     Diagnostic state is logged separately and never enters the model messages.
@@ -47,6 +61,7 @@ def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_
             messages.extend(copy.deepcopy(turn))
             turn_log = {"query": turn, "steps": [], "stop_reason": None}
             decoded_turn = []
+            reminded = False
             for step in range(max_steps):
                 raw = client.complete(messages, "policy", f"{tag_prefix}{entry['id']}/turn{turn_idx}/step{step}",
                                       allow_empty=True)
@@ -117,7 +132,12 @@ def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_
                 # Upstream prompting API handlers use role=user for execution feedback.
                 feedback = [{"role": "tool", "name": call, "content": response}
                             for call, response in zip(calls, results)]
-                messages.append({"role": "user", "content": repr(feedback)})
+                content = repr(feedback)
+                if (repeat_recovery and not exploration and not reminded and step + 1 < max_steps
+                        and repeated_step(turn_log["steps"])):
+                    content += "\n" + RECOVERY_HINT
+                    item["repeat_recovery_hint"] = reminded = True
+                messages.append({"role": "user", "content": content})
             else:
                 log["step_limit_hits"] += 1
                 turn_log["stop_reason"] = "step_limit"
