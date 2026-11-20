@@ -256,6 +256,8 @@ def score(record, entry, ground_truth, decoder):
 
 
 class PaperRun:
+    strict_task_errors = False
+
     evidence_experiment = False
     frozen_rules_protocol = None
 
@@ -349,10 +351,15 @@ class PaperRun:
             status = exc.status if isinstance(exc, StageError) else "request_error" if provider_error else "task_error"
             self.audit.record(stage_name, task_id, status, error_type=type(exc).__name__, error=str(exc),
                               traceback=traceback.format_exc())
+            if self.strict_task_errors:
+                raise
             return None
         self.audit.record(stage_name, task_id, "valid_empty" if value == [] else "success",
                           cache=name + ".json", **({"rule_count": len(value)} if isinstance(value, list) else {}))
         return value
+
+    def episode_client(self, cfg):
+        return Client(cfg, self.ledger)
 
     def episode(self, entry, policy, handler=None, exploration=False, dynamics=None, repeat_recovery=False):
         if self.backend == "official":
@@ -364,7 +371,7 @@ class PaperRun:
         cfg = copy.deepcopy(self.cfg["llm"])
         cfg["models"]["policy"] = policy
         cfg["temperature"] = self.cfg["policy_temperature"]
-        client = Client(cfg, self.ledger)
+        client = self.episode_client(cfg)
         try:
             trajectory = run_episode(entry, client, 21, dynamics=dynamics, exploration=exploration,
                                      tag_prefix=self.current_tag.rsplit("/", 1)[0] + "/", decoding=self.decoding,

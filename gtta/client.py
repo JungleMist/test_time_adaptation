@@ -5,7 +5,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .io import append_jsonl, digest, read_jsonl
+from .io import append_jsonl, digest
 from .progress import event
 
 
@@ -14,10 +14,14 @@ class ModelError(RuntimeError):
 
 
 class Client:
-    def __init__(self, config, ledger):
+    def __init__(self, config, ledger, before_attempt=None):
         self.config = config
         self.ledger = ledger
-        self.total_requests = len(read_jsonl(ledger)) if ledger.exists() else 0
+        self.before_attempt = before_attempt
+        self.total_requests = 0
+        if ledger.exists():
+            with ledger.open(encoding="utf-8") as stream:
+                self.total_requests = sum(bool(line.strip()) for line in stream)
 
     def _sampling(self, role):
         """Per-role generation params; roles may override or omit (null) them.
@@ -53,6 +57,8 @@ class Client:
         for attempt in range(cfg.get("retries", 2) + 1):
             if self.total_requests >= cfg["max_requests"]:
                 raise ModelError("Run request budget reached during retry")
+            if self.before_attempt is not None:
+                self.before_attempt()
             self.total_requests += 1
             started = time.monotonic()
             record = {"tag": tag, "role": role, "requested_model": model,

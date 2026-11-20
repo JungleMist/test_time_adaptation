@@ -5,11 +5,12 @@ import importlib
 import inspect
 import json
 import random
+import subprocess
 import sys
 import uuid
 from contextlib import contextmanager
 
-from .io import ROOT, read_jsonl
+from .io import ROOT, file_hash, read_jsonl
 
 COMMIT = "24ba3040d3131ca49367ec12898e2150eb31aa5d"
 DYNAMICS_PROMPT_VERSION = "task_dynamics_v2"
@@ -33,6 +34,25 @@ def ensure_upstream():
 def utils():
     ensure_upstream()
     return importlib.import_module("bfcl.eval_checker.multi_turn_eval.multi_turn_utils")
+
+
+def base_benchmark():
+    questions = BFCL / "data/BFCL_v3_multi_turn_base.json"
+    labels = BFCL / "data/possible_answer/BFCL_v3_multi_turn_base.json"
+    return read_jsonl(questions), read_jsonl(labels)
+
+
+def pinned_benchmark_identity():
+    ensure_upstream()
+    revision = subprocess.check_output(["git", "-C", str(VENDOR), "rev-parse", "HEAD"], text=True).strip()
+    changes = subprocess.check_output(
+        ["git", "-C", str(VENDOR), "status", "--porcelain", "--untracked-files=all"], text=True)
+    if revision != COMMIT or changes:
+        raise ValueError("Course runs require the clean pinned GTTA checkout")
+    return {"revision": revision, "datasets": {
+        name: file_hash(BFCL / "data" / name) for name in (
+            "BFCL_v3_multi_turn_base.json", "possible_answer/BFCL_v3_multi_turn_base.json",
+            "multi_turn_exploration.json")}}
 
 
 def docs_for(classes):

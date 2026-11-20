@@ -1,5 +1,17 @@
 # Project 9：GTTA 非参数 baseline 复现
 
+## Qwen3.5-9B 课程实验
+
+在 GPU 服务器配置好模型服务后运行以下命令。中断后用同一条命令续跑。
+
+```bash
+bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1
+```
+
+流程覆盖正式 DG 复跑、规则分类、自建同域留出集和连续任务流。服务配置、冒烟测试、预算和报告导出见 [服务器运行说明](docs/COURSE_RUN.md)。已有实验轨迹见 [离线演示](docs/COURSE_DEMO.md)。
+
+## 历史复现记录
+
 > **2026-11-01：无 OpenAI API 的模型替代配置。** [featherless_flexible.yaml](configs/featherless_flexible.yaml) 与 [deepseek_flexible.yaml](configs/deepseek_flexible.yaml) 已对齐论文 DG 的完整范围和官方 GPT prompting 协议；同名 JSON 内容一致。保留原模型选择，API 地址留空。历史文件名保留 `flexible`，实际已关闭灵活解码，使用 `official`。两者均由 `python -m gtta.paper` 执行，旧 `python -m gtta` 命令也会按协议字段转入新入口。见 [模型替代配置说明](docs/MODEL_SUBSTITUTION.md)。这不是论文原模型成绩复现，尚未运行真实模型。
 
 > **2026-10-30：新增论文 BFCLv3 DG 协议入口。** 使用 `python -m gtta.paper` 和 [configs/bfcl_paper_dg.json](configs/bfcl_paper_dg.json)：全部 8 域、完整 200 题 `multi_turn_base`（65 题纯域、135 题多域）、官方 80 条探索任务、GPT-4.1 与 Qwen2.5-14B-Instruct 两个评测模型、温度 0、无适应/过滤 DG 对照，直接调用固定上游推理循环及评分器。**目前只完成代码和离线验证，尚未产生该协议的模型成绩。** 运行条件、论文/代码差异和不可恢复信息见 [论文协议对齐说明](docs/BFCL_PAPER_DG.md)。下方既有结果及 `python -m gtta` 命令属于历史小样本协议。
