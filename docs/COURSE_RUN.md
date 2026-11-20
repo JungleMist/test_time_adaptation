@@ -46,6 +46,8 @@ bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1
 
 继续执行相同的 `run` 命令，保留同一个输出目录和实验设置。完成的回合由输入和内容指纹校验。中断中的回合会重跑，已发送请求仍计入成本。模型解码错误、状态失配和步数耗尽作为评测失败。探索、提取及过滤阶段若发生请求故障或修复后仍不合规范，运行停在该阶段；重试仍有问题时可查看 `run.log`、`abc/failures.jsonl` 和 `abc/requests.jsonl`。调整运行设置后从新目录启动。
 
+单次请求的超时阈值为 180 秒。请求超时后等待 20 秒再试，最多重试 3 次。对于使用 `aff344f` 启动且已完成适应阶段的运行，本次重试更新可在原目录续跑。续跑仍按原清单校验配置、其他源码和已保存的回合。
+
 ```bash
 bash scripts/run_qwen35_9b_course.sh status --run-dir outputs/course_qwen35_9b_v1
 bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v1

@@ -261,6 +261,9 @@ class PaperRun:
     evidence_experiment = False
     frozen_rules_protocol = None
 
+    def fingerprint_sources(self):
+        return source_files()
+
     def __init__(self, config_path, run_dir, verify_fingerprints=False):
         self.verify_fingerprints = verify_fingerprints
         self.cfg = load_config(config_path)
@@ -279,7 +282,7 @@ class PaperRun:
         dirty = subprocess.check_output(["git", "-C", str(VENDOR), "status", "--porcelain", "--untracked-files=no"], text=True)
         if self.verify_fingerprints and (commit != COMMIT or dirty):
             raise ValueError("Official replay requires the clean pinned upstream commit")
-        sources = source_files()
+        sources = self.fingerprint_sources()
         for name in ("data/multi_turn_exploration.json", "notebooks/synthesize_exploration.ipynb",
                      "notebooks/extract_dynamics.ipynb"):
             sources[str((BFCL / name).relative_to(ROOT))] = file_hash(BFCL / name)

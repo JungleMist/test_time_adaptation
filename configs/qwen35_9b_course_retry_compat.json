@@ -1,0 +1,14 @@
+{
+  "gtta/client.py": {
+    "legacy": "b487762270f6a0906bb91085545c2c8a5f3c66098fb497e4c675b824d2820f35",
+    "current": "525909b9f930aa27def003be411e8e75c8bd7856757e65967497213500a1651e"
+  },
+  "gtta/course.py": {
+    "legacy": "14a00bdab01a914dbf2c5fe7cb9a7b9efeb1ed527897fa453a06e17b4d86f9ff",
+    "current": "6dd3bccee859fc5d5d852d0b8d43c35f5ff4b338ca3ff8b8aeea2a3d38ab97a4"
+  },
+  "gtta/paper.py": {
+    "legacy": "e326ed57c535c0e2b68ae9416ea5aa3de764bdb924be6400207dc6bc30b4d7d8",
+    "current": "707b399cbb40643262df8f8012d130c444bc8d231be1a6458d6efb3d9451c12a"
+  }
+}

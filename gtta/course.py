@@ -26,10 +26,20 @@ from .upstream import base_benchmark, pinned_benchmark_identity
 STAGES = ("adaptation", "bfcl_base", "taxonomy", "bfcl_holdout", "streams")
 KEY_VAR = "GTTA_COURSE_API_KEY"
 PROTOCOL = "aiaa4051_project9_course_v1"
+TIMEOUT_RETRY = (3, 20)
+RETRY_COMPAT = ROOT / "configs/qwen35_9b_course_retry_compat.json"
 
 
 class CourseRun(EvidenceRun):
     strict_task_errors = True
+
+    def __init__(self, config_path, run_dir, experiment_sources):
+        self.experiment_sources = experiment_sources
+        super().__init__(config_path, run_dir, verify_fingerprints=True)
+        self.client.timeout_retry = TIMEOUT_RETRY
+
+    def fingerprint_sources(self):
+        return dict(self.experiment_sources)
 
     def episode_client(self, cfg):
         # The course uses the same alias and generation settings for every arm.
@@ -120,6 +130,23 @@ def seal(path, value):
         write_json(path, value)
 
 
+def resume_identity(folder, current):
+    """Reuse legacy course cache keys for the explicitly pinned retry-only update."""
+    manifest = folder / "manifest.json"
+    if not manifest.exists():
+        return current
+    recorded = read_json(manifest)
+    if (recorded == current or not (folder / "abc/manifest.json").is_file()
+            or not (folder / "stages/adaptation.json").is_file()):
+        return current
+    pins = read_json(RETRY_COMPAT)
+    if any(current["source"].get(name) != pair["current"] for name, pair in pins.items()):
+        return current
+    expected = {**current, "source": {**current["source"],
+                **{name: pair["legacy"] for name, pair in pins.items()}}}
+    return recorded if recorded == expected else current
+
+
 def freeze(folder, identity, bank, streams, cfg):
     manifest = folder / "manifest.json"
     permitted = {"manifest.json.tmp"}
@@ -140,7 +167,7 @@ def smoke_check(folder, identity, cfg):
             raise ValueError("Use a separate directory for the smoke test")
         seal(folder / "smoke_manifest.json", {"course": digest(identity), "task": task})
         repair_ledger(folder / "requests.jsonl")
-        client = Client(cfg["llm"], folder / "requests.jsonl")
+        client = Client(cfg["llm"], folder / "requests.jsonl", timeout_retry=TIMEOUT_RETRY)
         result = cache(folder / "result.json", [digest(identity), task],
                        lambda: course_stream.play(client, task, "reset", []),
                        verify_fingerprints=True)
@@ -321,7 +348,7 @@ def condition_rules(annotations, adaptations):
 def run_pipeline(folder, prepared):
     identity, development, bank, streams, _, historical_rows, _ = prepared
     run_id = digest(identity)
-    runner = CourseRun(folder / "frozen/abc_config.json", folder / "abc", verify_fingerprints=True)
+    runner = CourseRun(folder / "frozen/abc_config.json", folder / "abc", identity["source"])
 
     def adapt():
         runner.freeze()
@@ -496,6 +523,8 @@ def main(argv=None):
                           "service_checked": not args.offline, "smoke": smoke}, indent=2))
         return int(smoke is not None and not smoke["success"])
     with locked_directory(folder):
+        current = identity
+        identity = resume_identity(folder, current)
         freeze(folder, identity, bank, streams, cfg)
         state = status(folder)
         if state["state"] == "complete":
@@ -503,9 +532,12 @@ def main(argv=None):
             return 0
         repair_ledger(folder / "abc/requests.jsonl")
         with run_logging(folder, "course"):
+            event("transport", f"Timeout retry policy: {TIMEOUT_RETRY[0]} retries, {TIMEOUT_RETRY[1]}s between attempts")
+            if identity != current:
+                event("run", "Retained verified legacy cache keys for the retry-only source update")
             try:
                 check_endpoint(cfg)
-                run_pipeline(folder, prepared)
+                run_pipeline(folder, (identity, *prepared[1:]))
             finally:
                 repair_ledger(folder / "abc/requests.jsonl")
                 export(folder, history)

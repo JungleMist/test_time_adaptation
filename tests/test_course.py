@@ -12,7 +12,7 @@ import urllib.error
 from gtta import course, course_rules, course_stream
 from gtta.io import ROOT, read_json, write_json
 from gtta.paper import coverage, exploration_entries
-from gtta.client import ModelError
+from gtta.client import Client, ModelError
 
 
 class FakeEndpoint:
@@ -55,11 +55,15 @@ class CourseTests(unittest.TestCase):
         prepare = course.prepare_inputs
         explorations = exploration_entries()[:1]
         expected_coverage = coverage()
+        legacy = True
 
         def tiny_inputs(*args):
             identity, dev, bank, streams, history, annotation, audit = prepare(*args)
             # Independent reduction of the fixture workload; real input validation ran above.
             identity["test_fixture"] = True
+            if legacy:
+                for name, pair in read_json(course.RETRY_COMPAT).items():
+                    identity["source"][name] = pair["legacy"]
             indices = [next(i for i, entry in enumerate(bank["entries"]) if entry["involved_classes"] == [domain])
                        for domain in (course.course_holdout.FILES, course.course_holdout.VEHICLE)]
             bank = {**bank, "entries": [bank["entries"][i] for i in indices],
@@ -86,12 +90,14 @@ class CourseTests(unittest.TestCase):
                 committed = set((output / "base_episodes").glob("*/*.json"))
                 self.assertEqual(len(committed), 3)
                 prior = len(fake.posts)
+                legacy = False
                 fake.block_tag = False
                 fake.interrupt_stream_at = 4
                 with self.assertRaises(KeyboardInterrupt):
                     course.main(argv)
                 self.assertEqual(course.status(output)["pending"], ["streams"])
                 self.assertEqual(len(list((output / "stream_episodes").glob("*/*/*.json"))), 3)
+                self.assertEqual(set((output / "base_episodes").glob("*/*.json")), committed)
                 restart = fake.stream_count
                 self.assertEqual(course.main(argv), 0)
                 self.assertEqual(fake.stream_count - restart, 13)
@@ -105,6 +111,7 @@ class CourseTests(unittest.TestCase):
                 self.assertNotIn('"gpu_hours"', json.dumps(summary))
                 self.assertFalse((output / "gpu_budget.json").exists())
                 self.assertIsNone(read_json(output / "manifest.json")["service"])
+                self.assertIn("Retained verified legacy cache keys", (output / "run.log").read_text())
                 self.assertTrue(all("ground_truth" not in json.dumps(p["messages"]) for p in fake.posts[prior:]))
                 record = read_json(output / "stream_episodes/fixture/versioned_evidence/02.json")["value"]
                 self.assertEqual(record["stale_rules"], [])
@@ -126,6 +133,19 @@ class CourseTests(unittest.TestCase):
                           "serving": {"max_model_len": 16384}}
             write_json(path, {**provenance, "gpu_uuids": ["GPU-legacy"]})
             self.assertEqual(course.service_identity(path), provenance)
+
+    def test_timeout_retries_wait_twenty_seconds_and_keep_request_timeout(self):
+        config = read_json(ROOT / "configs/qwen35_9b_dg_abc.json")["llm"]
+        errors = [TimeoutError(), urllib.error.URLError(TimeoutError()), TimeoutError(), TimeoutError()]
+        with tempfile.TemporaryDirectory() as tmp:
+            with (patch("urllib.request.build_opener") as opener, patch("gtta.client.time.sleep") as sleep):
+                requests = opener.return_value.open
+                requests.side_effect = errors
+                client = Client(config, Path(tmp) / "requests.jsonl", timeout_retry=course.TIMEOUT_RETRY)
+                with self.assertRaisesRegex(ModelError, "Transport failed"):
+                    client.complete([], "policy", "timeout-fixture")
+                self.assertEqual([call.kwargs["timeout"] for call in requests.call_args_list], [180] * 4)
+                self.assertEqual([call.args for call in sleep.call_args_list], [(20,)] * 3)
 
     def test_recover_interrupted_ledger_tail(self):
         with tempfile.TemporaryDirectory() as tmp:

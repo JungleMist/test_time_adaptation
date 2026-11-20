@@ -14,9 +14,10 @@ class ModelError(RuntimeError):
 
 
 class Client:
-    def __init__(self, config, ledger):
+    def __init__(self, config, ledger, *, timeout_retry=None):
         self.config = config
         self.ledger = ledger
+        self.timeout_retry = timeout_retry
         self.total_requests = 0
         if ledger.exists():
             with ledger.open(encoding="utf-8") as stream:
@@ -53,7 +54,10 @@ class Client:
         if key:
             headers["Authorization"] = "Bearer " + key
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if cfg.get("ignore_proxy") else urllib.request.build_opener()
-        for attempt in range(cfg.get("retries", 2) + 1):
+        retries = cfg.get("retries", 2)
+        timeout_retries, timeout_delay = self.timeout_retry or (retries, None)
+        attempts = max(retries, timeout_retries) + 1
+        for attempt in range(attempts):
             if self.total_requests >= cfg["max_requests"]:
                 raise ModelError("Run request budget reached during retry")
             self.total_requests += 1
@@ -61,7 +65,8 @@ class Client:
             record = {"tag": tag, "role": role, "requested_model": model,
                       "request_sha256": digest(payload), "messages": messages, "attempt": attempt,
                       "sampling": sampling, "max_tokens": payload.get("max_tokens")}
-            event("request", f"START {tag}; model={model}; attempt={attempt + 1}/{cfg.get('retries', 2) + 1}")
+            event("request", f"START {tag}; model={model}; attempt={attempt + 1}/{attempts}")
+            delay = min(2 ** attempt, 8)
             try:
                 req = urllib.request.Request(cfg["base_url"].rstrip("/") + "/chat/completions",
                                              data=json.dumps(payload).encode(), headers=headers)
@@ -84,7 +89,7 @@ class Client:
                     if allow_empty:
                         # Official semantics: an undecodable step response just ends the turn.
                         return text
-                    if attempt == cfg.get("retries", 2):
+                    if attempt >= retries:
                         raise ModelError(f"Empty model response: {tag}")
                 else:
                     return text
@@ -94,15 +99,17 @@ class Client:
                               latency_seconds=time.monotonic() - started)
                 append_jsonl(self.ledger, record)
                 event("request", f"FAILED {tag}; HTTP {e.code}")
-                if e.code not in (429, 500, 502, 503, 504) or attempt == cfg.get("retries", 2):
+                if e.code not in (429, 500, 502, 503, 504) or attempt >= retries:
                     raise ModelError(f"HTTP {e.code} from model endpoint ({tag}); check credentials/endpoint") from None
             except (urllib.error.URLError, TimeoutError, OSError) as e:
+                is_timeout = isinstance(getattr(e, "reason", e), TimeoutError)
                 record.update(status="transport_error", error_type=type(e).__name__,
                               latency_seconds=time.monotonic() - started)
                 append_jsonl(self.ledger, record)
                 event("request", f"FAILED {tag}; {type(e).__name__}")
-                if attempt == cfg.get("retries", 2):
+                if attempt >= (timeout_retries if is_timeout else retries):
                     raise ModelError(f"Transport failed: {type(e).__name__} ({tag})") from None
-            delay = min(2 ** attempt, 8)
+                if is_timeout and timeout_delay is not None:
+                    delay = timeout_delay
             event("request", f"RETRY {tag}; waiting {delay}s")
             time.sleep(delay)
