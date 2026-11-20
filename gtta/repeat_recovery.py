@@ -5,12 +5,11 @@ from collections import Counter
 from .agent import RECOVERY_HINT, repeated_step
 from .evidence_abc import paired
 from .io import ROOT, digest, file_hash, read_json, read_jsonl, write_json
-from .paper import ABC_PROTOCOL, RECOVERY_CONDITIONS, PaperRun
+from .paper import ABC_PROTOCOL, RECOVERY_CONDITIONS, RECOVERY_PROTOCOL, PaperRun
 from .report import usage_summary
 
 
-class RecoveryRun(PaperRun):
-    recovery_experiment = True
+class FrozenRulesRun(PaperRun):
 
     def __init__(self, config_path, run_dir, verify_fingerprints=True):
         super().__init__(config_path, run_dir, verify_fingerprints=True)
@@ -30,16 +29,21 @@ class RecoveryRun(PaperRun):
         if sha != self.cfg["raw_rules_sha256"] or sha != self.source_lock["artifact_hashes"][self.raw.name]:
             raise ValueError("Source raw rules differ from the pinned B artifact")
         return {"identity": self.identity, "source_identity": self.source_lock["identity"],
-                "raw_rules_sha256": sha, "evaluation_ids": self.coverage["evaluation_ids"],
-                "recovery_hint": RECOVERY_HINT}
+                "raw_rules_sha256": sha, "evaluation_ids": self.coverage["evaluation_ids"]}
 
     def freeze(self):
         lock = self.frozen_inputs()
         path = self.run / "evaluation.freeze.json"
         if path.exists() and read_json(path) != lock:
-            raise ValueError("Recovery freeze changed")
+            raise ValueError("Frozen rule inputs changed")
         write_json(path, lock)
         return lock
+
+class RecoveryRun(FrozenRulesRun):
+    frozen_rules_protocol = RECOVERY_PROTOCOL
+
+    def frozen_inputs(self):
+        return {**super().frozen_inputs(), "recovery_hint": RECOVERY_HINT}
 
     def evaluation_rules(self):
         return dict.fromkeys(RECOVERY_CONDITIONS, read_json(self.raw))

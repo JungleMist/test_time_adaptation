@@ -106,3 +106,29 @@ B 与 C 共用探索轨迹、原始规则、policy、解码和规则注入模板
   --config configs/qwen35_9b_dg_abc.json \
   --run-dir outputs/qwen35_9b_dg_abc_nothink_batched
 ```
+
+## 实验二：区分精确去重和证据过滤
+
+三组共用原 A/B/C 实验的 200 道题、Qwen3.5-9B 配置、解码和执行循环。每题重置环境并轮换组别顺序，共 600 个评测 episode。
+
+| 组 | 规则 |
+|---|---|
+| B | 原实验冻结的 224 条原始规则 |
+| 精确去重 | 按域删除规则字段和值完全相同的重复项，保留首次出现的位置，共 215 条 |
+| C | 原实验冻结的 93 条证据过滤规则 |
+
+在可访问原 Qwen 服务、拥有源运行目录的评测机器上执行：
+
+```bash
+.venv-paper/bin/python -m gtta.paper prepare \
+  --config configs/qwen35_9b_filter_ablation.json \
+  --run-dir outputs/qwen35_9b_filter_ablation_first
+
+.venv-paper/bin/python -m gtta.paper run \
+  --config configs/qwen35_9b_filter_ablation.json \
+  --run-dir outputs/qwen35_9b_filter_ablation_first
+```
+
+`prepare` 离线验证 B/C 规则哈希和源实验配置，输出 `filter_audit.json`。审计记录 32 道历史翻转题的评分错误、规则域和首次执行调用差异。精确去重改变 83 道题的注入内容。在历史 21 道 B 通过而 C 失败的题里，16 道的去重提示与 B 相同。运行后先看 `summary.json` 中的全量配对差异，再将注入相同的 117 道题作为观察复跑波动的参照。对 83 道实际改变规则的题单独核对改善和退步。C 同时做了合并、删除和改写，C 相对精确去重的差值衡量这套操作的合计变化。
+
+文件系统轨迹 `multi_turn_gorilla_file_system_3` 中，`echo` 返回 `None`，随后对同一文件执行 `cat` 只读到了新内容，支持覆盖。轨迹 `multi_turn_gorilla_file_system_7` 中，初始 `ls` 为空，`echo` 返回 `None` 后，`grep` 从目标文件读到写入的文本，支持创建文件。后续提取实验可要求对副作用引用同一对象、下一次写入前的可见反馈。本组三臂使用现有冻结产物。

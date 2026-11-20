@@ -34,7 +34,9 @@ SUBSTITUTION = "bfcl_paper_dg_model_substitution_v1"
 ABC_PROTOCOL = "bfcl_dg_evidence_abc_v1"
 RECOVERY_PROTOCOL = "bfcl_raw_repeat_recovery_v1"
 RECOVERY_CONDITIONS = ("gtta_raw", "gtta_raw_recovery")
-SUBSTITUTION_PROTOCOLS = (SUBSTITUTION, ABC_PROTOCOL, RECOVERY_PROTOCOL)
+FILTER_ABLATION_PROTOCOL = "bfcl_dg_filter_ablation_v1"
+FILTER_ABLATION_CONDITIONS = ("gtta_raw", "gtta_raw_exact_dedup", "gtta_evidence_filtered")
+SUBSTITUTION_PROTOCOLS = (SUBSTITUTION, ABC_PROTOCOL, RECOVERY_PROTOCOL, FILTER_ABLATION_PROTOCOL)
 ABC_CONDITIONS = ("no_adaptation", "gtta_raw", "gtta_evidence_filtered")
 PACKAGES = ("openai", "overrides", "tenacity", "tree-sitter", "tree-sitter-java",
             "tree-sitter-javascript", "mpmath", "requests", "tqdm", "transformers")
@@ -58,6 +60,8 @@ def validate(cfg):
     conditions = list(ABC_CONDITIONS) if abc else ["no_adaptation", "gtta_filtered"]
     if cfg["protocol"] == RECOVERY_PROTOCOL:
         conditions = list(RECOVERY_CONDITIONS)
+    if cfg["protocol"] == FILTER_ABLATION_PROTOCOL:
+        conditions = list(FILTER_ABLATION_CONDITIONS)
     if cfg.get("conditions") != conditions:
         raise ValueError(f"Conditions must be {conditions}")
     llm = cfg["llm"]
@@ -77,7 +81,7 @@ def validate(cfg):
     decoding = decoding_settings(cfg.get("decoding"))
     # extra_body stays forbidden except for chat-template flags (e.g. disabling the
     # substitute model's thinking mode), which never touch controlled sampling settings.
-    if (abc or cfg["protocol"] == RECOVERY_PROTOCOL) and (decoding["mode"] != "flexible" or decoding["repair_attempts"] != 1
+    if (abc or cfg["protocol"] in (RECOVERY_PROTOCOL, FILTER_ABLATION_PROTOCOL)) and (decoding["mode"] != "flexible" or decoding["repair_attempts"] != 1
                 or set(llm.get("extra_body") or {}) - {"chat_template_kwargs"}
                 or any(llm.get("sampling", {}).get(role, {}).get("temperature") != 0
                        for role in ("extract", "filter"))
@@ -253,7 +257,7 @@ def score(record, entry, ground_truth, decoder):
 
 class PaperRun:
     evidence_experiment = False
-    recovery_experiment = False
+    frozen_rules_protocol = None
 
     def __init__(self, config_path, run_dir, verify_fingerprints=False):
         self.verify_fingerprints = verify_fingerprints
@@ -261,8 +265,8 @@ class PaperRun:
         validate(self.cfg)
         if (self.cfg["protocol"] == ABC_PROTOCOL) != self.evidence_experiment:
             raise ValueError("Use the ABC runner for the evidence experiment configuration")
-        if (self.cfg["protocol"] == RECOVERY_PROTOCOL) != self.recovery_experiment:
-            raise ValueError("Use the repeat recovery runner with its own configuration")
+        if self.cfg["protocol"] in (RECOVERY_PROTOCOL, FILTER_ABLATION_PROTOCOL) and self.cfg["protocol"] != self.frozen_rules_protocol:
+            raise ValueError("Use the matching frozen rules runner")
         self.substitution = self.cfg["protocol"] in SUBSTITUTION_PROTOCOLS
         self.decoding = decoding_settings(self.cfg.get("decoding"))
         self.backend = self.decoding["mode"]
@@ -712,8 +716,13 @@ def main(argv=None):
         if protocol == RECOVERY_PROTOCOL:
             from .repeat_recovery import RecoveryRun
             runner = RecoveryRun
-            if args.command not in ("check", "prepare", "freeze", "evaluate", "run", "report"):
-                raise ValueError("Recovery evaluation uses frozen raw rules")
+        if protocol == FILTER_ABLATION_PROTOCOL:
+            from .filter_ablation import FilterAblationRun
+            runner = FilterAblationRun
+        if protocol in (RECOVERY_PROTOCOL, FILTER_ABLATION_PROTOCOL) and args.command not in (
+            "check", "prepare", "freeze", "evaluate", "run", "report"
+        ):
+            raise ValueError("This evaluation uses frozen rules")
         if args.reuse_adaptation_from and (protocol != ABC_PROTOCOL or args.command != "prepare"):
             raise ValueError("--reuse-adaptation-from requires prepare with an ABC config")
         run = runner(args.config, args.run_dir, verify_fingerprints=args.verify_fingerprints)
