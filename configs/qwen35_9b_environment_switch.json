@@ -1,0 +1,22 @@
+{
+  "protocol": "custom_echo_environment_switch_v1",
+  "stream": {
+    "seed": 4051,
+    "pre_switch": 12,
+    "early_post_switch": 6,
+    "late_post_switch": 12
+  },
+  "llm": {
+    "base_url": "http://127.0.0.1:8001/v1",
+    "api_key_env": null,
+    "require_api_key": false,
+    "models": {"policy": "qwen3.5-9b"},
+    "temperature": 0,
+    "max_tokens": 256,
+    "timeout_seconds": 60,
+    "retries": 1,
+    "max_requests": 360,
+    "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+    "ignore_proxy": true
+  }
+}
