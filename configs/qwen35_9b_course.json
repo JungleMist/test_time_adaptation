@@ -3,6 +3,5 @@
   "abc_config": "configs/qwen35_9b_dg_abc.json",
   "historical_evidence": "data/course/historical_evidence.json",
   "holdout_seed": 91048,
-  "stream_seeds": [40511, 40512, 40513],
-  "gpu_hour_limit": 49
+  "stream_seeds": [40511, 40512, 40513]
 }

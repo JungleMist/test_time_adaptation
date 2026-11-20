@@ -8,13 +8,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 import urllib.request
 from urllib.parse import urlsplit
 
 from . import course_holdout, course_rules, course_stream
 from .client import Client, ModelError
-from .course_budget import Budget, BudgetStop, STOP_HOURS, verify_allocation
 from .decoding.official import decode_calls
 from .environment_switch import locked_directory, rate
 from .evidence_abc import ARTIFACTS, EvidenceRun
@@ -57,17 +55,14 @@ def effective_config(settings):
 
 def service_identity(path):
     if path is None:
-        raise ValueError("Use --service-metadata to record the dedicated GPU service")
+        return None
     data = read_json(path)
-    fields = {"engine", "engine_version", "checkpoint", "revision", "precision", "quantization", "gpu_uuids", "serving"}
-    if (set(data) != fields or any(not isinstance(data[k], str) or not data[k].strip()
-                                   for k in fields - {"gpu_uuids", "serving"})
-            or not isinstance(data["serving"], dict) or not data["serving"]
-            or not isinstance(data["gpu_uuids"], list) or not data["gpu_uuids"]
-            or not all(isinstance(x, str) and x.startswith("GPU-") for x in data["gpu_uuids"])
-            or len(set(data["gpu_uuids"])) != len(data["gpu_uuids"])):
+    fields = ("engine", "engine_version", "checkpoint", "revision", "precision", "quantization")
+    if (not isinstance(data, dict)
+            or any(not isinstance(data.get(k), str) or not data[k].strip() for k in fields)
+            or not isinstance(data.get("serving"), dict) or not data["serving"]):
         raise ValueError("Invalid service metadata; see docs/COURSE_RUN.md")
-    return data
+    return {key: data[key] for key in (*fields, "serving")}
 
 
 def check_endpoint(config):
@@ -82,8 +77,8 @@ def check_endpoint(config):
 
 
 def prepare_inputs(settings, cfg, service):
-    if settings["protocol"] != PROTOCOL or settings["gpu_hour_limit"] != STOP_HOURS:
-        raise ValueError("Unexpected course protocol or GPU limit")
+    if settings["protocol"] != PROTOCOL:
+        raise ValueError("Unexpected course protocol")
     upstream = pinned_benchmark_identity()
     lockfile = ROOT / "requirements-paper.lock.txt"
     packages = {}
@@ -145,14 +140,12 @@ def smoke_check(folder, identity, cfg):
             raise ValueError("Use a separate directory for the smoke test")
         seal(folder / "smoke_manifest.json", {"course": digest(identity), "task": task})
         repair_ledger(folder / "requests.jsonl")
-        budget = Budget(folder / "gpu_budget.json", len(identity["service"]["gpu_uuids"]))
-        with budget.session():
-            client = Client(cfg["llm"], folder / "requests.jsonl", before_attempt=budget.before_attempt)
-            result = cache(folder / "result.json", [digest(identity), task],
-                           lambda: course_stream.play(client, task, "reset", []),
-                           verify_fingerprints=True)
+        client = Client(cfg["llm"], folder / "requests.jsonl")
+        result = cache(folder / "result.json", [digest(identity), task],
+                       lambda: course_stream.play(client, task, "reset", []),
+                       verify_fingerprints=True)
         return {"success": result["success"], "failure": result["failure"],
-                "request_records": client.total_requests, "gpu_hours": budget.snapshot()["gpu_hours"]}
+                "request_records": client.total_requests}
 
 
 def repair_ledger(path):
@@ -325,11 +318,10 @@ def condition_rules(annotations, adaptations):
     return holdout, ids
 
 
-def run_pipeline(folder, prepared, cfg, before_attempt):
+def run_pipeline(folder, prepared):
     identity, development, bank, streams, _, historical_rows, _ = prepared
     run_id = digest(identity)
     runner = CourseRun(folder / "frozen/abc_config.json", folder / "abc", verify_fingerprints=True)
-    runner.client = Client(cfg["llm"], runner.ledger, before_attempt=before_attempt)
 
     def adapt():
         runner.freeze()
@@ -389,11 +381,8 @@ def run_pipeline(folder, prepared, cfg, before_attempt):
 
 def status(folder):
     complete = [name for name in STAGES if (folder / "stages" / f"{name}.json").exists()]
-    budget = folder / "gpu_budget.json"
-    accounting = read_json(budget) if budget.exists() else None
     return {"state": "complete" if len(complete) == len(STAGES) else "incomplete",
-            "complete": complete, "pending": [name for name in STAGES if name not in complete],
-            "budget": accounting}
+            "complete": complete, "pending": [name for name in STAGES if name not in complete]}
 
 
 def costs(path):
@@ -408,7 +397,10 @@ def costs(path):
                 key = "/".join(tag[:2]) if tag[0] in ("base", "holdout", "stream") else tag[0]
                 by_stage.setdefault(key, []).append({
                     field: row.get(field) for field in ("usage", "status", "actual_model", "latency_seconds")})
-    return {key: usage_summary(rows) for key, rows in sorted(by_stage.items())}
+    totals = {key: usage_summary(rows) for key, rows in sorted(by_stage.items())}
+    for row in totals.values():
+        row.pop("gpu_hours")
+    return totals
 
 
 def report_results(folder, summary):
@@ -440,7 +432,6 @@ def report_results(folder, summary):
              "for raw and retained pools, respectively.\n\n"
              f"\\noindent Stream pass counts by seed and arm, in pre/early/late windows "
              f"of 12/6/12 tasks: {timings}. "
-             f"Formal allocation cost was {summary['budget']['gpu_hours']:.3f} GPU-hours. "
              "The exported summary contains paired outcomes, tool diagnostics, and request costs.\n")
     target = folder / "course_results.tex"
     temporary = target.with_suffix(".tmp")
@@ -450,17 +441,12 @@ def report_results(folder, summary):
 
 def export(folder, historical):
     state = status(folder)
-    request_costs = costs(folder / "abc/requests.jsonl")
-    dispatches = (state["budget"] or {}).get("dispatches")
     summary = {"protocol": PROTOCOL, **state,
                "verified_run": (folder / "manifest.json").exists(),
                "sections": {name: stage(folder, name, None, None) for name in state["complete"]},
-               "costs": request_costs,
-               "dispatches_without_ledger_record": (None if dispatches is None else
-                   dispatches - sum(row["requests"] for row in request_costs.values())),
+               "costs": costs(folder / "abc/requests.jsonl"),
                "historical_echo": historical["echo"]["summary"],
-               "notes": {"gpu_hours": "Dedicated GPU allocation (wall time × verified device count).",
-                         "tokens": "Totals cover recorded responses. Interrupted requests may have unreported usage.",
+               "notes": {"tokens": "Totals cover recorded responses. Interrupted requests may have unreported usage.",
                          "reference_calls": "Within-turn exact name and arguments. Equivalent calls may differ.",
                          "attribution": "A paired regression or rule exposure does not prove cause."}}
     write_json(folder / "summary.json", summary)
@@ -474,9 +460,9 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--service-metadata", type=Path,
-                        default=os.environ.get("GTTA_COURSE_SERVICE_METADATA"))
-    parser.add_argument("--worker-pid", type=int, action="append")
-    parser.add_argument("--offline", action="store_true", help="Offline check without service metadata")
+                        default=os.environ.get("GTTA_COURSE_SERVICE_METADATA") or None,
+                        help="Optional serving configuration for provenance")
+    parser.add_argument("--offline", action="store_true", help="Check without contacting the model endpoint")
     parser.add_argument("--smoke", action="store_true", help="Run a separate one-request simulator fixture")
     args = parser.parse_args(argv)
     folder = args.run_dir.resolve()
@@ -500,12 +486,10 @@ def main(argv=None):
         return 0
     cfg = effective_config(settings)
     service = None if args.offline else service_identity(args.service_metadata)
-    pids = args.worker_pid or [int(pid) for pid in os.environ.get("GTTA_COURSE_WORKER_PIDS", "").split()]
     prepared = prepare_inputs(settings, cfg, service)
     identity, _, bank, streams, history, _, audit = prepared
     if args.command == "check":
         if not args.offline:
-            verify_allocation(service, pids)
             check_endpoint(cfg)
         smoke = smoke_check(folder, identity, cfg) if args.smoke else None
         print(json.dumps({"holdout": audit, "stream_lengths": {k: len(v) for k, v in streams.items()},
@@ -517,33 +501,15 @@ def main(argv=None):
         if state["state"] == "complete":
             print(json.dumps(export(folder, history), indent=2))
             return 0
-        server_check = 0
-        budget = Budget(folder / "gpu_budget.json", len(service["gpu_uuids"]))
         repair_ledger(folder / "abc/requests.jsonl")
-
-        def before_attempt():
-            nonlocal server_check
-            now = time.monotonic()
-            if now - server_check >= 60:
-                verify_allocation(service, pids)
-                server_check = now
-            budget.before_attempt()
-
-        exit_code = 0
         with run_logging(folder, "course"):
             try:
-                with budget.session():
-                    verify_allocation(service, pids)
-                    check_endpoint(cfg)
-                    server_check = time.monotonic()
-                    run_pipeline(folder, prepared, cfg, before_attempt)
-            except BudgetStop as exc:
-                event("budget", str(exc))
-                exit_code = 75
+                check_endpoint(cfg)
+                run_pipeline(folder, prepared)
             finally:
                 repair_ledger(folder / "abc/requests.jsonl")
                 export(folder, history)
-        return exit_code
+        return 0
 
 
 if __name__ == "__main__":

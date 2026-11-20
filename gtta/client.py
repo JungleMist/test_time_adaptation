@@ -14,10 +14,9 @@ class ModelError(RuntimeError):
 
 
 class Client:
-    def __init__(self, config, ledger, before_attempt=None):
+    def __init__(self, config, ledger):
         self.config = config
         self.ledger = ledger
-        self.before_attempt = before_attempt
         self.total_requests = 0
         if ledger.exists():
             with ledger.open(encoding="utf-8") as stream:
@@ -57,8 +56,6 @@ class Client:
         for attempt in range(cfg.get("retries", 2) + 1):
             if self.total_requests >= cfg["max_requests"]:
                 raise ModelError("Run request budget reached during retry")
-            if self.before_attempt is not None:
-                self.before_attempt()
             self.total_requests += 1
             started = time.monotonic()
             record = {"tag": tag, "role": role, "requested_model": model,

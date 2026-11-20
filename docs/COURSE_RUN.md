@@ -15,9 +15,16 @@ bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qw
 
 默认访问 `http://127.0.0.1:8001/v1` 的 `qwen3.5-9b`。若服务地址、模型别名或客户端解释器不同，可设置 `GTTA_COURSE_BASE_URL`、`GTTA_COURSE_MODEL`、`GTTA_PYTHON`。推理服务须支持 Chat Completions、`/v1/models` 和关闭 Qwen thinking 的模板参数。API 若需认证，设置环境变量 `GTTA_COURSE_API_KEY`。服务元数据中只填运行参数。
 
-运行 `nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader,nounits` 查出模型 worker PID 和 GPU UUID。使用专用 GPU，所有该服务的 GPU 计算进程都应列在 `GTTA_COURSE_WORKER_PIDS`。服务重启后更新 PID。模型权重、服务参数或 GPU UUID 变化时须使用新运行目录。配置中的模型参数由操作者填写并核对，预检可以验证 API 上的别名和 GPU 上的进程归属。
+模型服务可访问后，先运行一个独立的冒烟用例，再启动正式实验。
 
-将以下示例存为服务器本地的 `service.json`，把示例字段替换成真实值。
+```bash
+bash scripts/run_qwen35_9b_course.sh check --smoke --run-dir outputs/course_smoke
+bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1
+```
+
+正式运行开始前，脚本校验上游固定版本、依赖、数据、48 条参考轨迹和服务别名。`--smoke` 单独运行一道合成任务并保存请求日志。请求和服务返回的 token 继续计入汇总。
+
+如需记录模型服务版本，可以通过 `--service-metadata /path/to/service.json` 或 `GTTA_COURSE_SERVICE_METADATA` 提供以下可选元数据。请替换示例值，保持续跑时的设置一致。脚本通过 `/v1/models` 校验模型别名，实际权重和参数由操作者核对。
 
 ```json
 {
@@ -27,24 +34,13 @@ bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qw
   "revision": "<实际权重 revision 或校验和>",
   "precision": "<实际 dtype>",
   "quantization": "none",
-  "gpu_uuids": ["GPU-<nvidia-smi 返回的 UUID>"],
   "serving": {
-    "tensor_parallel_size": 1,
     "max_model_len": 32768,
     "max_num_seqs": 1,
     "enable_thinking": false
   }
 }
 ```
-
-```bash
-export GTTA_COURSE_SERVICE_METADATA="$PWD/service.json"
-export GTTA_COURSE_WORKER_PIDS="1234"
-bash scripts/run_qwen35_9b_course.sh check --smoke --run-dir outputs/course_smoke
-bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1
-```
-
-`--smoke` 单独跑一道合成任务，记录一个推理请求及成本。正式运行开始前会校验上游固定版本、依赖、数据、48 条参考轨迹、服务别名和 GPU 分配。
 
 ## 中断后继续
 
@@ -54,8 +50,6 @@ bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1
 bash scripts/run_qwen35_9b_course.sh status --run-dir outputs/course_qwen35_9b_v1
 bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v1
 ```
-
-正式 GPU 费用口径为运行所占用的墙钟时长乘以经进程查询核实的 GPU 数，包含重试和阶段间处理。脚本在每次派发前检查 49 GPU-hours 上限，为一个在途请求保留 5 分钟，达到停止线时仍写出部分汇总并退出 75。正常停止区间之间的时间不计入。若进程被强行杀死，续跑时将尚未关闭的占用区间保守计至重新启动；因此 GPU 用量可能偏高。此口径不含服务启动前、冒烟目录、历史运行和脚本退出后服务继续空闲的时长。正式汇总和冒烟账本可分别核查。
 
 ## 实验口径和产物
 

@@ -8,7 +8,7 @@
 bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1
 ```
 
-流程覆盖正式 DG 复跑、规则分类、自建同域留出集和连续任务流。服务配置、冒烟测试、预算和报告导出见 [服务器运行说明](docs/COURSE_RUN.md)。已有实验轨迹见 [离线演示](docs/COURSE_DEMO.md)。
+流程覆盖正式 DG 复跑、规则分类、自建同域留出集和连续任务流。服务配置、冒烟测试和报告导出见 [服务器运行说明](docs/COURSE_RUN.md)。已有实验轨迹见 [离线演示](docs/COURSE_DEMO.md)。
 
 ## 历史复现记录
 

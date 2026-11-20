@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -9,7 +10,6 @@ from unittest.mock import patch
 import urllib.error
 
 from gtta import course, course_rules, course_stream
-from gtta.course_budget import Budget, BudgetStop
 from gtta.io import ROOT, read_json, write_json
 from gtta.paper import coverage, exploration_entries
 from gtta.client import ModelError
@@ -70,15 +70,11 @@ class CourseTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            service = root / "service.json"
-            write_json(service, {"engine": "fixture", "engine_version": "1", "checkpoint": "fixture",
-                                 "revision": "1", "precision": "fp16", "quantization": "none",
-                                 "gpu_uuids": ["GPU-fixture"], "serving": {"fixture": True}})
             output = root / "run"
-            argv = ["run", "--run-dir", str(output), "--service-metadata", str(service),
-                    "--worker-pid", "112", "--config", str(ROOT / "configs/qwen35_9b_course.json")]
-            with (patch("urllib.request.build_opener", return_value=fake),
-                  patch("gtta.course.verify_allocation"), patch("gtta.course.prepare_inputs", side_effect=tiny_inputs),
+            argv = ["run", "--run-dir", str(output), "--config", str(ROOT / "configs/qwen35_9b_course.json")]
+            with (patch.dict(os.environ, {"GTTA_COURSE_SERVICE_METADATA": ""}),
+                  patch("urllib.request.build_opener", return_value=fake),
+                  patch("gtta.course.prepare_inputs", side_effect=tiny_inputs),
                   patch("gtta.paper.coverage", return_value=expected_coverage),
                   patch("gtta.paper.exploration_entries", return_value=explorations),
                   patch("gtta.evidence_abc.exploration_entries", return_value=explorations),
@@ -103,7 +99,12 @@ class CourseTests(unittest.TestCase):
                 self.assertEqual(len(list((output / "holdout_episodes").glob("*/*.json"))), 12)
                 self.assertEqual(len(list((output / "stream_episodes").glob("*/*/*.json"))), 16)
                 self.assertIn("Server results", (output / "course_results.tex").read_text())
-                self.assertEqual(read_json(output / "summary.json")["dispatches_without_ledger_record"], 1)
+                summary = read_json(output / "summary.json")
+                self.assertNotIn("budget", summary)
+                self.assertTrue(summary["costs"])
+                self.assertNotIn('"gpu_hours"', json.dumps(summary))
+                self.assertFalse((output / "gpu_budget.json").exists())
+                self.assertIsNone(read_json(output / "manifest.json")["service"])
                 self.assertTrue(all("ground_truth" not in json.dumps(p["messages"]) for p in fake.posts[prior:]))
                 record = read_json(output / "stream_episodes/fixture/versioned_evidence/02.json")["value"]
                 self.assertEqual(record["stale_rules"], [])
@@ -116,23 +117,15 @@ class CourseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed artifact"):
                     course.main(argv)
 
-    def test_budget_reservation_and_interrupted_session(self):
+    def test_optional_service_metadata_omits_legacy_device_ids(self):
+        self.assertIsNone(course.service_identity(None))
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "budget.json"
-            now = 1000
-            budget = Budget(path, 2, limit=1, reserve=10, wall=lambda: now, clock=lambda: now)
-            with budget.session():
-                budget.before_attempt()
-                interrupted = read_json(path)
-                now += 1791
-                with self.assertRaises(BudgetStop):
-                    budget.before_attempt()
-            write_json(path, interrupted)
-            resume = Budget(path, 2, limit=1, reserve=10, wall=lambda: now, clock=lambda: now)
-            self.assertEqual(resume.snapshot()["allocation_seconds"], 1791)
-            self.assertEqual(resume.snapshot()["dispatches"], 1)
-            with self.assertRaises(BudgetStop):
-                resume.before_attempt()
+            path = Path(tmp) / "service.json"
+            provenance = {"engine": "fixture", "engine_version": "1", "checkpoint": "fixture",
+                          "revision": "1", "precision": "fp16", "quantization": "none",
+                          "serving": {"max_model_len": 16384}}
+            write_json(path, {**provenance, "gpu_uuids": ["GPU-legacy"]})
+            self.assertEqual(course.service_identity(path), provenance)
 
     def test_recover_interrupted_ledger_tail(self):
         with tempfile.TemporaryDirectory() as tmp:
