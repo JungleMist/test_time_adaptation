@@ -1,6 +1,7 @@
 {
   "protocol": "aiaa4051_project9_course_v1",
   "abc_config": "configs/qwen35_9b_dg_abc.json",
+  "policy_max_tokens": 512,
   "historical_evidence": "data/course/historical_evidence.json",
   "holdout_seed": 91048,
   "stream_seeds": [40511, 40512, 40513]

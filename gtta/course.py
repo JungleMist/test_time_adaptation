@@ -50,6 +50,7 @@ class CourseRun(EvidenceRun):
 
 def effective_config(settings):
     cfg = read_json(ROOT / settings["abc_config"])
+    cfg["policy_max_tokens"] = settings["policy_max_tokens"]
     llm = cfg["llm"]
     base_url = os.environ.get("GTTA_COURSE_BASE_URL", llm["base_url"]).rstrip("/")
     url = urlsplit(base_url)
@@ -306,7 +307,8 @@ def review_regressions(results, annotations):
                     matches.append(candidate)
             extraction = [x["id"] for x in matches if x["support"] == "contradicted"]
             transfer = [x["id"] for x in matches if x["type"] == "task" and x["support"] == "supported"]
-            execution = bool(outcome["tool_errors"] or outcome["decode_errors"] or outcome["step_limit_hits"])
+            execution = bool(outcome["tool_errors"] or outcome["decode_errors"] or outcome["step_limit_hits"]
+                             or row["score"].get("error_type") == "pipeline:generation_limit")
             reasons = []
             if extraction:
                 reasons.append("candidate_incorrect_extraction")

@@ -51,6 +51,8 @@
 
 `decode_errors` 在灵活模式中只计纠错耗尽后的 format_error / invalid_arguments。empty_response、text_only_end、explicit_stop 分别记录为停止原因，不混入该计数。历史官方模式计数口径不变，两者的 decode_errors 数量不能直接比较。
 
+课程 BFCL base 和留出评测对策略生成和格式纠错使用同一 token 上限。服务报告 `length` 时，轨迹以 `generation_limit` 结束该题，评分为 `pipeline:generation_limit`。部分响应只保存在请求账本中，既不送入解码器，也不进入后续上下文。服务报告 `abort` 时按模型请求故障处理，部分响应同样只保存在请求账本中。
+
 格式纠错前没有候选动作被执行；纠错消息只包含解析错误和格式要求，不包含隐藏环境状态或参考答案。
 
 建议分别比较官方模式、本地灵活模式、灵活模式加纠错；报告官方评分、零交互轮次、恢复类别、请求数、token 和延迟。解析恢复率不能替代任务成功率。

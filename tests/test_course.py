@@ -19,6 +19,7 @@ class FakeEndpoint:
     def __init__(self):
         self.posts = []
         self.block_tag = False
+        self.capped_requests = 0
         self.stream_count = 0
         self.interrupt_stream_at = None
 
@@ -31,6 +32,7 @@ class FakeEndpoint:
         if self.block_tag and system == course_rules.RUBRIC:
             raise urllib.error.HTTPError(request.full_url, 400, "Fixture transport fault", {}, None)
         content = "Done."
+        finish = "stop"
         if system == course_rules.RUBRIC:
             given = json.loads(payload["messages"][-1]["content"])
             content = json.dumps([{"id": row["id"], "type": "environment", "support": "insufficient",
@@ -44,9 +46,17 @@ class FakeEndpoint:
             probe = given["scratch_probe"]
             answer = goal.removeprefix(given["target_file_before"]) if probe["after"].startswith(probe["before"]) else goal
             content = json.dumps({"file_name": filename, "content": answer, "used_rule_ids": []})
+        elif payload.get("max_tokens") == 512:
+            self.capped_requests += 1
+            if self.capped_requests == 1:
+                content = "[pwd("
+            elif self.capped_requests in (2, 3):
+                # Even a parseable prefix must not be executed after truncation.
+                content = "[pwd()]"
+                finish = "length"
         return io.StringIO(json.dumps({"model": "qwen3.5-9b", "usage": {"prompt_tokens": 17,
                             "completion_tokens": 3}, "choices": [
-                                {"message": {"content": content}, "finish_reason": "stop"}]}))
+                                {"message": {"content": content}, "finish_reason": finish}]}))
 
 
 class CourseTests(unittest.TestCase):
@@ -55,15 +65,11 @@ class CourseTests(unittest.TestCase):
         prepare = course.prepare_inputs
         explorations = exploration_entries()[:1]
         expected_coverage = coverage()
-        legacy = True
 
         def tiny_inputs(*args):
             identity, dev, bank, streams, history, annotation, audit = prepare(*args)
             # Independent reduction of the fixture workload; real input validation ran above.
             identity["test_fixture"] = True
-            if legacy:
-                for name, pair in read_json(course.RETRY_COMPAT).items():
-                    identity["source"][name] = pair["legacy"]
             indices = [next(i for i, entry in enumerate(bank["entries"]) if entry["involved_classes"] == [domain])
                        for domain in (course.course_holdout.FILES, course.course_holdout.VEHICLE)]
             bank = {**bank, "entries": [bank["entries"][i] for i in indices],
@@ -89,8 +95,25 @@ class CourseTests(unittest.TestCase):
                 self.assertEqual(course.status(output)["complete"], ["adaptation", "bfcl_base"])
                 committed = set((output / "base_episodes").glob("*/*.json"))
                 self.assertEqual(len(committed), 3)
+                capped = [read_json(path)["value"] for path in committed]
+                limited = [row for row in capped if row["score"].get("error_type") == "pipeline:generation_limit"]
+                self.assertEqual(len(limited), 2)
+                limited_tags = set()
+                for row in limited:
+                    turn = row["record"]["trajectory"]["turns"][0]
+                    self.assertEqual(turn["stop_reason"], "generation_limit")
+                    step = turn["steps"][0]
+                    limited_tags.add(step["generation_limit_request"])
+                    self.assertNotIn("calls", step)
+                self.assertEqual(sum(tag.endswith("/repair1") for tag in limited_tags), 1)
+                ledger = [json.loads(line) for line in (output / "abc/requests.jsonl").read_text().splitlines()]
+                truncated = [row for row in ledger if row.get("finish_reason") == "length"]
+                self.assertEqual({row["tag"] for row in truncated}, limited_tags)
+                self.assertTrue(all((row["max_tokens"], row["response"]) == (512, "[pwd()]")
+                                    for row in truncated))
+                self.assertTrue(all((row["max_tokens"] == 512) == row["tag"].startswith("base/")
+                                    for row in ledger))
                 prior = len(fake.posts)
-                legacy = False
                 fake.block_tag = False
                 fake.interrupt_stream_at = 4
                 with self.assertRaises(KeyboardInterrupt):
@@ -111,7 +134,6 @@ class CourseTests(unittest.TestCase):
                 self.assertNotIn('"gpu_hours"', json.dumps(summary))
                 self.assertFalse((output / "gpu_budget.json").exists())
                 self.assertIsNone(read_json(output / "manifest.json")["service"])
-                self.assertIn("Retained verified legacy cache keys", (output / "run.log").read_text())
                 self.assertTrue(all("ground_truth" not in json.dumps(p["messages"]) for p in fake.posts[prior:]))
                 record = read_json(output / "stream_episodes/fixture/versioned_evidence/02.json")["value"]
                 self.assertEqual(record["stale_rules"], [])
@@ -123,6 +145,18 @@ class CourseTests(unittest.TestCase):
                 next(iter(committed)).write_text("{}\n")
                 with self.assertRaisesRegex(ValueError, "changed artifact"):
                     course.main(argv)
+
+    def test_resume_only_accepts_pinned_retry_update(self):
+        pins = read_json(course.RETRY_COMPAT)
+        legacy = {"source": {name: pin["legacy"] for name, pin in pins.items()}}
+        retry_only = {"source": {name: pin["current"] for name, pin in pins.items()}}
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for path in ("manifest.json", "abc/manifest.json", "stages/adaptation.json"):
+                write_json(folder / path, legacy)
+            self.assertEqual(course.resume_identity(folder, retry_only), legacy)
+            changed = {**retry_only, "config": {"policy_max_tokens": 512}}
+            self.assertEqual(course.resume_identity(folder, changed), changed)
 
     def test_optional_service_metadata_omits_legacy_device_ids(self):
         self.assertIsNone(course.service_identity(None))
@@ -146,6 +180,17 @@ class CourseTests(unittest.TestCase):
                     client.complete([], "policy", "timeout-fixture")
                 self.assertEqual([call.kwargs["timeout"] for call in requests.call_args_list], [180] * 4)
                 self.assertEqual([call.args for call in sleep.call_args_list], [(20,)] * 3)
+
+    def test_aborted_partial_response_is_logged_and_raises(self):
+        config = read_json(ROOT / "configs/qwen35_9b_dg_abc.json")["llm"]
+        reply = {"choices": [{"message": {"content": "[pwd()]"}, "finish_reason": "abort"}]}
+        with tempfile.TemporaryDirectory() as tmp, patch("urllib.request.build_opener") as opener:
+            ledger = Path(tmp) / "requests.jsonl"
+            opener.return_value.open.return_value = io.StringIO(json.dumps(reply))
+            with self.assertRaisesRegex(ModelError, "Model server aborted"):
+                Client(config, ledger).complete([], "policy", "abort-fixture", allow_empty=True)
+            row = json.loads(ledger.read_text())
+            self.assertEqual((row["finish_reason"], row["response"]), ("abort", "[pwd()]"))
 
     def test_recover_interrupted_ledger_tail(self):
         with tempfile.TemporaryDirectory() as tmp:

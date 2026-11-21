@@ -13,6 +13,10 @@ class ModelError(RuntimeError):
     pass
 
 
+class GenerationLimitError(ModelError):
+    pass
+
+
 class Client:
     def __init__(self, config, ledger, *, timeout_retry=None):
         self.config = config
@@ -73,17 +77,21 @@ class Client:
                 with opener.open(req, timeout=cfg["timeout_seconds"]) as response:
                     data = json.load(response)
                 choice = data["choices"][0]
+                finish = choice.get("finish_reason")
                 text = choice["message"].get("content") or ""
                 record.update(actual_model=data.get("model"), usage=data.get("usage"),
-                              response_id=data.get("id"), finish_reason=choice.get("finish_reason"),
+                              response_id=data.get("id"), finish_reason=finish,
                               response=text, latency_seconds=time.monotonic() - started, status="ok")
                 append_jsonl(self.ledger, record)
                 usage = data.get("usage") or {}
-                event("request", f"DONE {tag}; finish={choice.get('finish_reason')}; "
+                outcome = "INCOMPLETE" if finish in ("abort", "length") else "DONE"
+                event("request", f"{outcome} {tag}; finish={finish}; "
                       f"tokens={usage.get('prompt_tokens', '?')}+{usage.get('completion_tokens', '?')}; "
                       f"{time.monotonic() - started:.1f}s")
-                if choice.get("finish_reason") == "length":
-                    raise ModelError(f"Truncated model response: {tag}; increase max_tokens in a new run")
+                if finish == "length":
+                    raise GenerationLimitError(f"Truncated model response: {tag}; increase max_tokens in a new run")
+                if finish == "abort":
+                    raise ModelError(f"Model server aborted response: {tag}")
                 if not text.strip():
                     # Reasoning backends occasionally stop with empty content.
                     if allow_empty:

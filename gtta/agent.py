@@ -2,6 +2,7 @@ import copy
 import time
 from dataclasses import asdict
 
+from .client import GenerationLimitError
 from .decoding import settings
 from .decoding.flexible import decode as flexible_decode
 
@@ -26,13 +27,16 @@ def repeated_step(steps):
 
 
 def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_prefix="", decoding=None,
-                improve_exploration=False, repeat_recovery=False):
+                improve_exploration=False, repeat_recovery=False, policy_max_tokens=None):
     """Policy sees only docs, current/past user messages, rules and tool responses.
 
     Diagnostic state is logged separately and never enters the model messages.
     """
     options = settings(decoding)
     flexible = options["mode"] == "flexible"
+    request_options = {"allow_empty": True}
+    if flexible and policy_max_tokens is not None:
+        request_options["max_tokens"] = policy_max_tokens
     classes = entry["involved_classes"]
     documents = docs_for(classes) if flexible else None
     applied_dynamics = task_dynamics(entry["initial_config"], dynamics) if not exploration else None
@@ -63,34 +67,43 @@ def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_
             decoded_turn = []
             reminded = False
             for step in range(max_steps):
-                raw = client.complete(messages, "policy", f"{tag_prefix}{entry['id']}/turn{turn_idx}/step{step}",
-                                      allow_empty=True)
-                messages.append({"role": "assistant", "content": raw})
-                item = {"step": step, "assistant": raw}
+                tag = f"{tag_prefix}{entry['id']}/turn{turn_idx}/step{step}"
+                item = {"step": step, "assistant": ""}
                 turn_log["steps"].append(item)
+                repairs = options["repair_attempts"] if flexible else 0
+                for attempt in range(repairs + 1):
+                    request_tag = f"{tag}/repair{attempt}" if attempt else tag
+                    try:
+                        raw = client.complete(messages, "policy", request_tag, **request_options)
+                    except GenerationLimitError:
+                        if "max_tokens" not in request_options:
+                            raise
+                        item["generation_limit_request"] = request_tag
+                        turn_log["stop_reason"] = "generation_limit"
+                        break
+                    messages.append({"role": "assistant", "content": raw})
+                    if not attempt:
+                        item["assistant"] = raw
+                    if not flexible:
+                        break
+                    result = flexible_decode(raw, documents, options)
+                    item.setdefault("decode_attempts", []).append({"assistant": raw, **asdict(result)})
+                    if attempt == repairs or result.status not in ("format_error", "invalid_arguments"):
+                        break
+                    # No candidate is executed before all parsing and validation pass.
+                    messages.append({"role": "user", "content":
+                        "Format correction: no calls from your previous response were executed. "
+                        + (result.detail or result.error or result.status)
+                        + ". Output only the next call as [function_name(arg=value)]. "
+                        "Quote string arguments and omit explanations. Use ###STOP if finished."})
+                    log["repair_requests"] += 1
+                if turn_log["stop_reason"] == "generation_limit":
+                    break
                 # Official loop checks the stop marker before decoding, from the second step on.
                 if not flexible and step > 0 and "###STOP" in raw:
                     turn_log["stop_reason"] = "model_stop"
                     break
                 if flexible:
-                    result = flexible_decode(raw, documents, options)
-                    item["decode_attempts"] = [{"assistant": raw, **asdict(result)}]
-                    for repair in range(options["repair_attempts"]):
-                        if result.status not in ("format_error", "invalid_arguments"):
-                            break
-                        # No candidate is executed before all parsing and validation pass.
-                        messages.append({"role": "user", "content":
-                            "Format correction: no calls from your previous response were executed. "
-                            + (result.detail or result.error or result.status)
-                            + ". Output only the next call as [function_name(arg=value)]. "
-                            "Quote string arguments and omit explanations. Use ###STOP if finished."})
-                        log["repair_requests"] += 1
-                        raw = client.complete(messages, "policy",
-                            f"{tag_prefix}{entry['id']}/turn{turn_idx}/step{step}/repair{repair + 1}",
-                            allow_empty=True)
-                        messages.append({"role": "assistant", "content": raw})
-                        result = flexible_decode(raw, documents, options)
-                        item["decode_attempts"].append({"assistant": raw, **asdict(result)})
                     item["decode_status"] = result.status
                     if (exploration and improve_exploration and not exploration_reminded
                             and not log["tool_calls"] and result.status == "text_only_end"
@@ -143,12 +156,12 @@ def run_episode(entry, client, max_steps, dynamics=None, exploration=False, tag_
                 turn_log["stop_reason"] = "step_limit"
             log["decoded"].append(decoded_turn)
             log["turns"].append(turn_log)
-            if turn_log["stop_reason"] == "step_limit":
-                # As in the official runner, reaching the limit aborts the episode.
+            if turn_log["stop_reason"] in ("step_limit", "generation_limit"):
+                reason = turn_log["stop_reason"]
                 # Pad for the checker without exposing future user messages to the policy.
                 for _ in entry["question"][turn_idx + 1:]:
                     log["decoded"].append([])
-                    log["turns"].append({"query": [], "steps": [], "stop_reason": "skipped_after_step_limit"})
+                    log["turns"].append({"query": [], "steps": [], "stop_reason": f"skipped_after_{reason}"})
                 break
         log["final_state_diagnostic"] = env.state()
     log["messages"] = messages

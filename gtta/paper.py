@@ -55,6 +55,10 @@ def validate(cfg):
     if not substitute and cfg.get("policy_temperature") != 0:
         raise ValueError(f"policy_temperature must be 0, got {cfg.get('policy_temperature')!r}")
     abc = cfg["protocol"] == ABC_PROTOCOL
+    if "policy_max_tokens" in cfg:
+        cap = cfg["policy_max_tokens"]
+        if not abc or type(cap) is not int or cap < 1:
+            raise ValueError("policy_max_tokens requires ABC and a positive integer")
     if abc and (cfg.get("exploration_source") != "upstream_artifact" or cfg.get("policy_temperature") != 0):
         raise ValueError("ABC requires the published exploration tasks and policy temperature 0")
     conditions = list(ABC_CONDITIONS) if abc else ["no_adaptation", "gtta_filtered"]
@@ -234,6 +238,8 @@ def score(record, entry, ground_truth, decoder):
         return {"valid": False, "error_type": "multi_turn:force_terminated"}
     if "trajectory" in record:
         trajectory = record["trajectory"]
+        if any(turn["stop_reason"] == "generation_limit" for turn in trajectory["turns"]):
+            return {"valid": False, "error_type": "pipeline:generation_limit"}
         if trajectory["step_limit_hits"]:
             return {"valid": False, "error_type": "pipeline:step_limit"}
         with isolated_grading() as namespace:
@@ -379,6 +385,8 @@ class PaperRun:
             trajectory = run_episode(entry, client, 21, dynamics=dynamics, exploration=exploration,
                                      tag_prefix=self.current_tag.rsplit("/", 1)[0] + "/", decoding=self.decoding,
                                      improve_exploration=exploration and self.cfg["protocol"] == ABC_PROTOCOL,
+                                     **({"policy_max_tokens": self.cfg["policy_max_tokens"]}
+                                        if not exploration and "policy_max_tokens" in self.cfg else {}),
                                      **({"repeat_recovery": True} if repeat_recovery else {}))
         finally:
             self.client.total_requests = client.total_requests

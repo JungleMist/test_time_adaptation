@@ -10,7 +10,7 @@
 python3.13 -m venv .venv-paper
 .venv-paper/bin/python -m pip install -r requirements-paper.lock.txt
 .venv-paper/bin/python scripts/bootstrap.py
-bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qwen35_9b_v1
+bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qwen35_9b_v3
 ```
 
 默认访问 `http://127.0.0.1:8001/v1` 的 `qwen3.5-9b`。若服务地址、模型别名或客户端解释器不同，可设置 `GTTA_COURSE_BASE_URL`、`GTTA_COURSE_MODEL`、`GTTA_PYTHON`。推理服务须支持 Chat Completions、`/v1/models` 和关闭 Qwen thinking 的模板参数。API 若需认证，设置环境变量 `GTTA_COURSE_API_KEY`。服务元数据中只填运行参数。
@@ -19,7 +19,7 @@ bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qw
 
 ```bash
 bash scripts/run_qwen35_9b_course.sh check --smoke --run-dir outputs/course_smoke
-bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1
+bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v3
 ```
 
 正式运行开始前，脚本校验上游固定版本、依赖、数据、48 条参考轨迹和服务别名。`--smoke` 单独运行一道合成任务并保存请求日志。请求和服务返回的 token 继续计入汇总。
@@ -46,11 +46,15 @@ bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1
 
 继续执行相同的 `run` 命令，保留同一个输出目录和实验设置。完成的回合由输入和内容指纹校验。中断中的回合会重跑，已发送请求仍计入成本。模型解码错误、状态失配和步数耗尽作为评测失败。探索、提取及过滤阶段若发生请求故障或修复后仍不合规范，运行停在该阶段；重试仍有问题时可查看 `run.log`、`abc/failures.jsonl` 和 `abc/requests.jsonl`。调整运行设置后从新目录启动。
 
-单次请求的超时阈值为 180 秒。请求超时后等待 20 秒再试，最多重试 3 次。对于使用 `aff344f` 启动且已完成适应阶段的运行，本次重试更新可在原目录续跑。续跑仍按原清单校验配置、其他源码和已保存的回合。
+默认单次请求的超时阈值为 180 秒。请求超时后等待 20 秒再试，最多重试 3 次。
+
+课程配置中的 `policy_max_tokens` 默认为 512，统一用于 BFCL base 和留出集所有策略臂的单步生成和格式纠错。服务返回 `finish_reason=length` 时，该题以 `pipeline:generation_limit` 计为失败并保留在分母中，评测继续运行后续题目。请求账本保留截断响应、结束原因和服务返回的 token 用量。探索、规则提取、规则过滤和规则分类使用其各自的生成设置。连续任务流继续使用 384 token 上限。
+
+本变更写入实验指纹。旧版 v1、v2 的缓存仅供审计，使用新目录开始正式运行。课程入口自动启用指纹校验。比较结果时应注明生成上限，因为合法但较长的调用也可能触顶。
 
 ```bash
-bash scripts/run_qwen35_9b_course.sh status --run-dir outputs/course_qwen35_9b_v1
-bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v1
+bash scripts/run_qwen35_9b_course.sh status --run-dir outputs/course_qwen35_9b_v3
+bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v3
 ```
 
 ## 实验口径和产物
@@ -70,6 +74,6 @@ bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v
 报告的投稿源为 `docs/AIAA-4051-Project-9-Report.tex`。正式运行结束后，把同目录导出的 `course_results.tex` 加入 TeX 搜索路径重新编译，即可纳入服务器结果。
 
 ```bash
-TEXINPUTS="$PWD/outputs/course_qwen35_9b_v1:" \
+TEXINPUTS="$PWD/outputs/course_qwen35_9b_v3:" \
   latexmk -pdf -outdir=tmp/pdfs/course docs/AIAA-4051-Project-9-Report.tex
 ```
