@@ -10,3 +10,4 @@ third_party/
 outputs/
 results/
 *.egg-info/
+/.workbuddy
