@@ -79,9 +79,8 @@ bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v
 2. 从 `summary.json` 的 `sections.bfcl_holdout.conditions.<实验臂>.overall.negative_transfer` 找到计数和分母。对同一题 ID，打开 `holdout_episodes/no_adaptation/<题目ID>.json` 和目标实验臂下的对应文件，比较两份记录的 `value.score.valid`。基线通过且目标臂失败计一次负迁移，分母为该组全部题目。分域汇总采用该域全部题目作分母。
 3. 在同一文件的 `value.record.trajectory` 查看工具调用与停止原因，用 `value.injected_rule_ids` 对照 `annotations/fresh.json`。逐题评测、配对汇总和回归标记均在 [课程 BFCL 模块](../gtta/course_bfcl.py) 中，`holdout_review.json` 保留对应个案供复核。
 
-报告的投稿源为 `docs/AIAA-4051-Project-9-Report.tex`。正式运行结束后，把同目录导出的 `course_results.tex` 加入 TeX 搜索路径重新编译，即可纳入服务器结果。
+报告正文和表格保存在 `docs/AIAA-4051-Project-9-Report.tex`。后续实验可用各自的 `summary.json` 核对指标，再更新正文并编译。导出命令也会为完整运行生成简版 `course_results.tex`，供单独引用。
 
 ```bash
-TEXINPUTS="$PWD/outputs/course_qwen35_9b_v3:" \
-  latexmk -pdf -outdir=tmp/pdfs/course docs/AIAA-4051-Project-9-Report.tex
+latexmk -pdf -outdir=tmp/pdfs/course docs/AIAA-4051-Project-9-Report.tex
 ```

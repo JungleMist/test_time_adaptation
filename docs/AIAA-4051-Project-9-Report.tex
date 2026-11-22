@@ -35,28 +35,26 @@
 \newcommand{\note}[1]{\par\smallskip\noindent{\small\color{muted}#1}\par}
 \newcommand{\refentry}[1]{\par\hangindent=2.2em\hangafter=1\noindent #1\par}
 
-\newif\ifcourseresults
-\IfFileExists{course_results.tex}{\courseresultstrue}{}
 \begin{document}
 
 \vspace*{4mm}
-\noindent{\fontsize{24}{29}\selectfont\bfseries\color{navy}
+\noindent{\fontsize{24.88}{29}\selectfont\bfseries\color{navy}
 Knowledge Retention and Transfer\\
 in Test-Time Adaptation\par}
 \vspace{2mm}
 \noindent{\large Reproducing Nonparametric Dynamics Grounding on BFCLv3\par}
 \vspace{3mm}
-\noindent{\small\color{muted}Course Project Report \quad\textbar\quad November 20, 2026\par}
+\noindent{\small\color{muted}Course Project Report \quad\textbar\quad November 22, 2026\par}
 \vspace{3mm}
 \noindent\textcolor{rulegray}{\rule{\textwidth}{0.8pt}}
 
 \subsection*{Abstract}
-We reproduced nonparametric Dynamics Grounding with substitute models on 200 BFCLv3 tasks. In a paired Qwen3.5-9B run, no rules, raw rules, and evidence-filtered rules passed 43, 64, and 54 tasks. Filtering reduced 224 candidates to 93 rules and used 19.9\% fewer evaluation input tokens than the raw condition. In a separate 30-task stream, switching \code{echo} from overwrite to append reduced success from 12/12 to 0/18 in all four conditions. Version-scoped retrieval excluded outdated rules, while the all-history agent cited them on 18/18 post-switch tasks. We release a resumable experiment runner for a fresh within-model comparison, a 48-task same-domain holdout, and three new streams with in-task probes. \ifcourseresults Section 6 reports the server results.\else Their results are pending server execution.\fi
+We evaluated whether rules learned from tool feedback help a fixed Qwen3.5-9B agent solve later tasks. On 200 BFCLv3 development tasks, the completed course run passed 47 tasks without rules, 59 with raw rules, and 49 with filtered rules; filtering cut evaluation input tokens by 21.4\% relative to raw rules and lost ten passes. A one-time reminder issued after the agent repeated an identical call three times was the only intervention that raised passes while reducing requests and input tokens: eleven additional passes with 8.3\% fewer input tokens. On 48 frozen tasks with new tool-call compositions, the same conditions passed 9, 11, and 9 tasks; raw rules gained six vehicle tasks in aggregate and lost four file tasks relative to the baseline. Across three streams in which a file operation changed from overwrite to append, every memory policy passed all 36 pre-switch tasks and failed all 54 post-switch tasks. Version-scoped retrieval prevented stale rule exposure, yet the recurring failure was action construction: even with correct current evidence, the agent supplied the wrong argument.
 
 \section{Research Questions and Related Work}
-A tool error can reveal a stable prerequisite or merely indicate that an object is missing in the current task. The prerequisite may help on future tasks. The missing-object observation expires with the task. If extraction strips away the relevant conditions, the rule can outlive the evidence that supports it. We ask how tool feedback becomes a rule that can influence later calls, how to distinguish extraction errors from failures of reuse or execution, and how evidence filtering affects both task success and inference cost.
+A tool error can reveal a stable prerequisite, or it can merely indicate that an object is missing in the current task. The prerequisite may help on future tasks; the missing-object observation expires with the task. If extraction strips away the relevant conditions, a rule can outlive the evidence that supports it. We ask how tool feedback becomes a rule that can influence later calls, how to distinguish extraction errors from failures of reuse or execution, and how evidence filtering affects both task success and inference cost.
 
-GTTA studies test-time adaptation through syntactic alignment and dynamics grounding. The latter uses exploration to acquire explicit rules and was evaluated on BFCLv3, among other benchmarks [1]. We use its nonparametric approach, holding model weights fixed and freezing the rules before evaluation. BFCL checks both the state produced by tool calls and their execution responses, which lets us trace how feedback affects later actions [2]. Evo-Memory studies memory updates across task streams [3]. MemoPilot learns a memory-update policy to improve performance on later tasks [4]. We first evaluate frozen rules on BFCL, then evaluate online memory on a versioned tool simulator.
+GTTA studies test-time adaptation through syntactic alignment and dynamics grounding. The latter uses exploration to acquire explicit rules and was evaluated on BFCLv3, among other benchmarks [1]. We use its nonparametric approach, holding model weights fixed and freezing the rules before evaluation. BFCL checks both the state produced by tool calls and their execution responses, which lets us trace how feedback affects later actions [2]. Evo-Memory studies memory updates across task streams [3], and MemoPilot learns a memory-update policy to improve performance on later tasks [4]. Both learn the update policy; we instead freeze the memory contents, audit what they contain, and measure which parts transfer and at what token cost. We first evaluate frozen rules on BFCL, then evaluate online memory on a versioned tool simulator.
 
 \section{Reproduction Protocol and Baselines}
 \subsection{From Interaction to Rule Injection}
@@ -81,9 +79,7 @@ Substitute model & DeepSeek-Flash & 111/200 & 98/200 & $-6.5$ \\
 
 \textbf{Execution.} DeepSeek used the upstream handler. Qwen used the local flexible loop, which validates arguments, allows one format repair per step, and injects rules for the domains declared in the initial configuration. Evaluation temperature was 0. Both paths allowed up to 21 action steps per turn. The flexible path explicitly fails an episode when it exhausts the step budget. The official path relies on the checker. We deliberately kept the released exploration configuration unchanged, including its missing domain wrappers, and did not repair them. As a result, the simulator fell back to default state in those domains.
 
-\textbf{Degraded runs.} For Qwen, 47 of 80 explorations yielded no tool feedback. Extraction also recorded 10 parse failures and two schema failures. Filtering failed in four of eight domains, which entered evaluation with empty rule sets. Four requests in the filtered condition caused task failures. For DeepSeek, extraction skipped 29 explorations without feedback. Filtering completed in all eight domains and evaluation produced results for all 400 episodes. Both Table 1 runs logged \code{pipeline\_degraded=true} and \code{fingerprint verification=False}. Resumed debug runs can mix versions. The trained models, decoding paths, and learned rules vary together, so the paired deltas describe each run separately.
-
-The November 2 Qwen run follows the correction for a bug that had injected rules from all eight domains.
+\textbf{Degraded runs.} For Qwen, 47 of 80 explorations yielded no tool feedback. Extraction also recorded 10 parse failures and two schema failures. Filtering failed in four of eight domains, which entered evaluation with empty rule sets. Four requests in the filtered condition caused task failures. For DeepSeek, extraction skipped 29 explorations without feedback. Filtering completed in all eight domains and evaluation produced results for all 400 episodes. Both Table 1 runs logged \code{pipeline\_degraded=true} and \code{fingerprint verification=False}. Resumed debug runs can mix versions. The trained models, decoding paths, and learned rules vary together, so the paired deltas describe each run separately. The November 2 Qwen run postdates the fix for a bug that had injected rules from all eight domains.
 
 \section{Knowledge Types and Evidence Filtering}
 A rule can misstate its evidence during extraction, or a supported rule can be applied to the wrong version, object, or state. Distinguishing these failures requires reviewing the rule, the injected context, and the resulting actions. TradingBot shows a scope error. A raw rule recorded a one-time stock quote as a fixed response. The filtered quote rule generalized to the returned fields, but a retained order rule still fixed exploration-specific price, quantity, and order ID. Later tasks in the same domain can use different orders; the ID must come from the current tool response, not the frozen rule.
@@ -107,11 +103,11 @@ Mixed or uncertain & A candidate claims \code{echo} appends to an existing file.
 \textbf{Creating a missing file.} In \path{multi_turn_gorilla_file_system_7}, the agent started in an empty directory. An \code{echo} call without a filename returned terminal text. With a filename, it returned \code{None}, and \code{grep} then found the text in the new file. A raw rule conflated the two branches and claimed that supplying a filename still produced only terminal output. Filtering removed that rule. The retained overwrite rule covered existing files, leaving file creation unrepresented. The two traces are recorded in \path{exploration.evidence.json}, with evidence indices linking observations to candidates and filter decisions.
 
 \subsection{Evidence Requirements and Rule Selection}
-The follow-up conditions shared exploration and candidate extraction. The exploration prompt let the agent choose concrete test values for ordinary arguments and required object IDs to come from the scenario or tool feedback. It allowed one reminder if the agent first tried to end without collecting feedback. The extractor used only visible interactions and attached call indices and feedback excerpts to candidates. The filter processed batches, deciding which rules to retain, merge, or drop. Structural validation checked source IDs and decision completeness. The model judged whether the evidence supported each rule. Rules were injected according to the domain declared in the task's initial configuration. Evidence metadata was stored separately, and transient state remained in the conversation. Table 2 gives the annotation rubric. The historical filter supplied keep, merge, or drop decisions. The server workflow attaches separate provisional type and evidence-support labels to each raw and retained rule.
+The historical A/B/C conditions shared exploration and candidate extraction. The exploration prompt let the agent choose concrete test values for ordinary arguments and required object IDs to come from the scenario or tool feedback. It allowed one reminder if the agent first tried to end without collecting feedback. The extractor used only visible interactions and attached call indices and feedback excerpts to candidates. The filter processed batches, deciding which rules to retain, merge, or drop. Structural validation checked source IDs and decision completeness. The model judged whether the evidence supported each rule. Rules were injected according to the domain declared in the task's initial configuration. Evidence metadata was stored separately, and transient state remained in the conversation. Table 2 gives the annotation rubric. The historical filter supplied keep, merge, or drop decisions. The course run attached separate provisional type and evidence-support labels to each raw and retained rule.
 
 \Needspace{6\baselineskip}
 \section{Cross-Task Transfer of Frozen Rules}
-\subsection{Paired A/B/C Experiment}
+\subsection{Historical Paired A/B/C Experiment}
 Condition A used no rules. B injected structurally validated raw rules. C injected evidence-filtered rules derived from the same candidates. All three used Qwen3.5-9B with thinking disabled and shared the evaluation temperature, decoder, task order, and step budget. We rotated condition order across tasks (ABC, BCA, CAB) and independently reset each condition to the same task state. Of 80 explorations, 76 yielded feedback, covering 719 calls. Filtering completed in all eight domains and reduced 224 rules to 93. We counted two request failures in C as failed tasks.
 
 \tabtitle{Table 3\quad Task passes and tool execution on the shared evaluation set}
@@ -127,9 +123,9 @@ Visible tool errors / executed calls & 351/2578 & 344/2777 & 212/2544 \\
 State / execution-response mismatches (tasks) & 64 / 18 & 50 / 17 & 61 / 16 \\
 \bottomrule
 \end{tabularx}}
-\note{Visible error rates were 13.6\%, 12.4\%, and 8.3\%, calculated from calls with traces. C's two request failures had no traces. The BFCL state and response checks assess task-level correctness. The mismatch counts record the first failure category per task; we did not measure per-call semantic accuracy.}
+\note{Visible error rates were 13.6\%, 12.4\%, and 8.3\%, calculated from calls with traces. C's two request failures had no traces. The BFCL state and response checks assess task-level correctness. The mismatch counts record the first failure category per task.}
 
-Relative to A, B gained 39 tasks and lost 18 ($+10.5$ pp), and C gained 25 and lost 14 ($+5.5$ pp). Relative to B, C gained 11 and lost 21 ($-5.0$ pp). We did not match the single- and multi-domain subsets for difficulty, so we do not attribute the subset gap to rule type. In both subsets, B (raw) outscored C (filtered): 26 vs 23 single-domain and 38 vs 31 multi-domain passes (Table 3), so filtering's deficit is not confined to multi-domain tasks. These BFCL results use frozen rules. Section 6 reports a separate test with an API behavior change.
+Relative to A, B gained 39 tasks and lost 18 ($+10.5$ pp), and C gained 25 and lost 14 ($+5.5$ pp). Relative to B, C gained 11 and lost 21 ($-5.0$ pp). B outscored C in both subsets, 26 vs 23 single-domain and 38 vs 31 multi-domain passes (Table 3), so filtering's deficit is not confined to multi-domain tasks. These BFCL results use frozen rules; Section 6 reports a separate test with an API behavior change.
 
 \tabtitle{Table 4\quad Requests and tokens recorded in the A/B/C run}
 {\small
@@ -179,26 +175,88 @@ The intervention triggered when three consecutive steps within one user turn iss
 \textbf{Execution failure.} On \path{multi_turn_base_17}, the recovery agent called \code{ls(a=True)} three times and each response listed only \code{project}. It answered after the reminder and passed. The control exhausted the first turn's step budget. The sole regression, \path{multi_turn_base_167}, failed the state check without a reminder. The incorrect \code{echo} append rule arose earlier, during extraction.
 
 \section{Continual Adaptation and Frozen Evaluation}
-\subsection{Observed Version Switch}
+\subsection{Historical Version Switch}
 A custom file simulator changed \code{echo} from overwrite to append immediately before task 13. The 30 tasks each requested an exact final file state. Four arms reset memory, kept all previous history, retrieved evidence by domain and API version, or retrieved past task records only on exact task ID matches. Each task ID appeared once, so the last arm received an empty history. All four arms passed 12/12 tasks before the switch, 0/6 immediately after it, and 0/12 in the late window.
 
 \textbf{Inappropriate transfer.} At task \code{echo-22}, the all-history arm cited the previously correct overwrite rule. It sent \code{record-22|entry-22} to the append implementation. The actual readback was \code{record-22record-22|entry-22}. The version-scoped arm received no old rule and made the same write. The all-history arm self-reported stale rule use on 18/18 post-switch tasks. The version-scoped arm saw fresh append evidence on 17/18 and still made overwrite-style writes. The resetting arm had no post-switch passes, so the paired interference metric was 0/18 in every arm.
 
-\Needspace{12\baselineskip}
-\subsection{Frozen Holdout and New Streams}
-The historical 200 BFCL tasks served as development data. All 160 upstream \code{base\_test} tasks are part of those 200. The new test bank uses 48 project-authored tasks, with three previously unseen tool-call compositions in each of the file and vehicle simulators. Each composition has eight cases. All 48 reference trajectories pass replay through the pinned BFCL checker. The six conditions use no rules, all raw rules, filtered rules, or raw rules of type environment, task, and mixed in that order. They share the same episode settings and task order. Exact reference-call matching is a diagnostic and may penalize equivalent alternatives.
+\section{Completed Course Experiment}
+The course run completed adaptation, base evaluation, rule annotation, holdout evaluation, and streams with fingerprint verification enabled. Its manifest records Qwen3.5-9B revision \code{c2022362}, vLLM \code{0.20.0+cu128}, bfloat16 weights, four-way tensor parallelism, thinking disabled, and a 512-token policy output limit. The 200 base tasks were used during development. The final same-domain test used a separate frozen bank because all 160 upstream \code{base\_test} tasks already occur in the development set.
 
-The new version-switch experiment freezes three 30-task streams. Each arm receives the same current-task scratch probe. The overwrite-to-append change occurs before task 13. The arms reset memory, retain all history, retrieve evidence by domain and version, or reuse all task records without a scope check. Each arm learns from its own completed interactions. We record tool actions, stale rule exposure and citations, old-entity errors, paired gains and losses, and costs.
+\subsection{Fresh Rules on the BFCL Development Set}
+Of 80 explorations, 76 produced feedback (719 calls). Extraction produced rules for 47 goals, returned an empty set for 29, and had no evidence for four. Filtering completed in all eight domains and reduced 216 candidates to 90 rules. The adaptation audit recorded \code{pipeline\_degraded=true}. All evaluation requests in this run completed successfully.
 
-\subsection{Conclusions and Demonstration}
-Raw rules gave the most passes in the historical paired BFCL run. Evidence filtering reduced tool errors and input token use while losing ten passes relative to raw rules. Version-scoped retrieval removed old rules from the original switch experiment, while none of the arms recovered. Historical GPU-hours and dollar costs are unavailable.
+\tabtitle{Table 6\quad Fresh A/B/C results on the same 200 development tasks}
+{\small\noindent\begin{tabularx}{\linewidth}{@{}Yrrrr@{}}
+\toprule
+Condition & Passes & Gains / losses vs A & Tool errors / calls & Input tokens \\
+\midrule
+A: No rules & 47 & --- & 343/2,466 & 16,496,063 \\
+B: Raw & 59 & 31 / 19 & 341/2,857 & 25,932,665 \\
+C: Filtered & 49 & 20 / 18 & 272/2,577 & 20,373,222 \\
+\bottomrule
+\end{tabularx}}
 
-\ifcourseresults\input{course_results.tex}\else The new holdout and probe-stream results await server execution.\fi
+Raw rules increased the pass rate from 23.5\% to 29.5\%. Filtering gained nine tasks and lost 19 relative to raw rules, bringing the pass rate to 24.5\%. Filtering reduced visible tool errors and saved 5.56 million evaluation input tokens relative to B. Preparing C required 40 additional filtering requests (170,235 input tokens). The historical run in Table 3 had the same ordering with different rule pools and pass counts.
 
-The release includes \path{docs/COURSE_DEMO.md} with real rule and action traces. \path{scripts/run_qwen35_9b_course.sh} runs the fresh experiment on Qwen3.5-9B and resumes in the same verified directory. It exports per-domain metrics and episode traces. \path{docs/COURSE_RUN.md} gives the serving metadata and command.
+\subsection{What the Rule Labels Measure}
+The model annotated each rule for both knowledge type and agreement with its source evidence. In Table 7, the fresh raw pool supplied the three type-specific holdout conditions. The historical annotations describe the earlier rule pool.
 
-\subsection*{References}
-{\small
+\tabtitle{Table 7\quad Model annotations by knowledge type and evidence support}
+{\small\noindent\begin{tabularx}{\linewidth}{@{}Yrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Knowledge type} & \multicolumn{3}{c}{Evidence support} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Pool & Env. & Task & Mixed & Supported & Contradicted & Insufficient \\
+\midrule
+Historical raw & 212 & 12 & 0 & 213 & 5 & 6 \\
+Historical filtered & 83 & 7 & 3 & 84 & 3 & 6 \\
+Fresh raw & 204 & 11 & 1 & 199 & 9 & 8 \\
+Fresh filtered & 78 & 9 & 3 & 77 & 7 & 6 \\
+\bottomrule
+\end{tabularx}}
+\note{Mixed includes unclear cases; labels are model judgments. Because filtering merges and rewrites rules, the rows describe rule pools rather than paired decisions on individual candidates.}
+
+\subsection{Transfer to New Compositions}
+The frozen bank used three new tool-call compositions per domain and eight cases per composition (seed 91048). All 48 reference trajectories passed replay through the pinned checker. Each condition started from the same task states. Table 8 distinguishes the tasks in which a condition actually supplied rules from the full set on which it was scored.
+
+\tabtitle{Table 8\quad Frozen holdout results by domain and paired outcome}
+{\small\noindent\begin{tabularx}{\linewidth}{@{}Yrrrrr@{}}
+\toprule
+Condition & Pass / 48 & File / 24 & Vehicle / 24 & Gains / losses$^*$ & Exposed / 48 \\
+\midrule
+No rules & 9 & 5 & 4 & --- & 0 \\
+All raw & 11 & 1 & 10 & 11 / 9 & 48 \\
+Filtered & 9 & 1 & 8 & 9 / 9 & 48 \\
+Environment only & 10 & 1 & 9 & 10 / 9 & 48 \\
+Task only & 5 & 5 & 0 & 0 / 4 & 24 \\
+Mixed or unclear only & 9 & 5 & 4 & 0 / 0 & 0 \\
+\bottomrule
+\end{tabularx}}
+\note{$^*$Paired against no rules on identical task IDs. A gain or loss is a change in the task verdict.}
+
+The two extra passes with raw rules conceal a complete change in which tasks succeeded: all nine baseline successes failed under raw rules, and the filtered condition tied the baseline while exchanging nine successes for nine failures. The mixed condition supplied no rules in either test domain, so its row says nothing about mixed-type rules.
+
+On the holdout, filtering raised exact reference-call matches from 157/861 executed calls to 179/574 and reduced visible tool errors from 60 to zero, yet two fewer tasks passed. Equivalent calls can miss an exact match, and an individually valid call can leave the wrong final state. The review of 31 condition--task regressions against baseline flagged 15 observable execution failures and 16 cases with insufficient evidence for attribution.
+
+\subsection{Recovery After the Tool Changed}
+Three frozen 30-task streams (seeds 40511, 40512, 40513) switched from overwrite to append before task 13. Each arm saw a scratch-file probe in the current task. Arms reset memory, retained all history, retrieved evidence by domain and version, or reused past task records without scoping. They accumulated memory from their own interactions.
+
+For every seed and every arm, the pass counts were 12/12 before the switch, 0/6 immediately afterwards, and 0/12 in the late window. Across seeds, all-history supplied a stale rule on 54/54 post-switch tasks. Each time the agent cited it and issued an incorrect write. Version-scoped retrieval supplied stale rules on 0/54. No arm used an old entity or wrote to the wrong file. The reset arm also failed every post-switch task, leaving no baseline successes from which to measure a paired loss.
+
+In \path{echo-40511-71729}, the probe changed \code{sentinel} to \code{sentinel|probe}. The version-scoped agent cited the current append rule and selected the correct journal. It supplied the entire desired final string as the argument. The simulator appended it to the existing prefix, yielding \code{batch-71729batch-71729|check-71730}. Supplying only \code{|check-71730} would have produced the target. This trace locates the error in constructing the action even with accurate evidence and retrieval.
+
+\section{Conclusions and Reproducibility}
+Raw rules produced the most passes on both BFCL development rounds, each by a ten-task margin over filtered rules; on the holdout, their net gain traded four file losses for six vehicle gains. Filtering cut evaluation input tokens by 19.9\% and 21.4\% across the two rounds and reduced visible tool errors, but lost ten passes in both rounds. The recovery reminder was the only intervention that raised passes while reducing requests and input tokens: eleven additional passes with 220 fewer requests and 8.3\% fewer input tokens, with step-limit failures falling from 59 to 33. During the version switch, scope checks controlled which rules the model saw, yet correctly scoped evidence alone did not produce recovery: the recurring failure was action construction rather than retrieval.
+
+All of these results come from fixed task sets, six holdout compositions in two known domains and one semantic change repeated across three streams, so they describe these conditions rather than rank memory policies in general.
+
+Across all five stages the ledger recorded 12,812 requests, 83,517,992 input tokens, and 419,949 output tokens. Dollar cost and GPU-hours were unavailable. The manifest, stage summaries, frozen inputs, request ledger, and episode records are under \path{outputs/course_qwen35_9b_v3/}. The run procedure is in \path{docs/COURSE_RUN.md}, with worked traces in \path{docs/COURSE_DEMO.md}.
+
+\newpage
+
+\section*{References}
+{\footnotesize\setlength{\parskip}{0pt}
 \refentry{[1] Chen, A., et al. Grounded Test-Time Adaptation for LLM Agents. 2025. \href{https://arxiv.org/html/2511.04847v1}{arXiv:2511.04847v1}.}
 \refentry{[2] Patil, S. G., et al. The Berkeley Function Calling Leaderboard (BFCL): From Tool Use to Agentic Evaluation of Large Language Models. \href{https://openreview.net/pdf?id=2GmDdhBdDk}{OpenReview}.}
 \refentry{[3] Wei, T., et al. Evo-Memory: Benchmarking LLM Agent Test-time Learning with Self-Evolving Memory. \href{https://arxiv.org/abs/2511.20857}{arXiv:2511.20857}.}
