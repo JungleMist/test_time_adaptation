@@ -71,6 +71,14 @@ bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v
 
 `summary.json` 有配对增益、负迁移、调用错误、调用匹配、规则暴露和请求成本。匹配在同一轮比较调用名及参数，合法等价路径可能得分较低。`holdout_review.json` 给出回归个案的实际动作和可追查的候选规则 ID。抽取错误和不恰当迁移的候选标志来自标注与动作对齐，因果归因需要核对证据。历史环境切换的结论及短轨迹见 [离线演示](COURSE_DEMO.md)。
 
+### 从汇总指标追到单题
+
+以留出集的负迁移为例，可以沿同一个运行目录核对计算过程。
+
+1. 在 `manifest.json` 核对实际配置，在 `frozen/holdout_rules.json` 核对每个实验臂的规则和注入顺序。[协议配置](../gtta/paper_config.py) 定义 A/B/C 的条件，[课程编排](../gtta/course.py) 将新规则的分类结果接入六臂留出评测。
+2. 从 `summary.json` 的 `sections.bfcl_holdout.conditions.<实验臂>.overall.negative_transfer` 找到计数和分母。对同一题 ID，打开 `holdout_episodes/no_adaptation/<题目ID>.json` 和目标实验臂下的对应文件，比较两份记录的 `value.score.valid`。基线通过且目标臂失败计一次负迁移，分母为该组全部题目。分域汇总采用该域全部题目作分母。
+3. 在同一文件的 `value.record.trajectory` 查看工具调用与停止原因，用 `value.injected_rule_ids` 对照 `annotations/fresh.json`。逐题评测、配对汇总和回归标记均在 [课程 BFCL 模块](../gtta/course_bfcl.py) 中，`holdout_review.json` 保留对应个案供复核。
+
 报告的投稿源为 `docs/AIAA-4051-Project-9-Report.tex`。正式运行结束后，把同目录导出的 `course_results.tex` 加入 TeX 搜索路径重新编译，即可纳入服务器结果。
 
 ```bash

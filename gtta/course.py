@@ -9,15 +9,16 @@ from pathlib import Path
 import subprocess
 import sys
 import urllib.request
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from . import course_holdout, course_rules, course_stream
 from .client import Client, ModelError
-from .decoding.official import decode_calls
+from .course_bfcl import condition_rules, review_regressions, run_bfcl, summarize_bfcl
 from .environment_switch import locked_directory, rate
-from .evidence_abc import ARTIFACTS, EvidenceRun
+from .evidence_abc import EXPLORATION_EVIDENCE_FILE, EvidenceRun
 from .io import ROOT, digest, file_hash, read_json, write_json
-from .paper import score, validate
+from .paper_config import validate
 from .pipeline import cache, source_files
 from .progress import event, run_logging
 from .report import usage_summary
@@ -87,6 +88,18 @@ def check_endpoint(config):
         raise ValueError("Configured model alias is missing from /v1/models")
 
 
+class CourseInputs(NamedTuple):
+    """Validated inputs shared by preflight, stage execution and export."""
+
+    identity: dict
+    development: tuple[list, list]
+    holdout: dict
+    streams: dict
+    history: dict
+    historical_rows: list
+    holdout_audit: dict
+
+
 def prepare_inputs(settings, cfg, service):
     if settings["protocol"] != PROTOCOL:
         raise ValueError("Unexpected course protocol")
@@ -120,7 +133,7 @@ def prepare_inputs(settings, cfg, service):
                 "source": source_files(), "lockfile": file_hash(lockfile),
                 "shell": file_hash(ROOT / "scripts/run_qwen35_9b_course.sh"),
                 "holdout": digest(bank), "streams": digest(streams), "history": file_hash(history_path)}
-    return identity, (dev_entries, dev_labels), bank, streams, history, historical_rows, audit
+    return CourseInputs(identity, (dev_entries, dev_labels), bank, streams, history, historical_rows, audit)
 
 
 def seal(path, value):
@@ -223,140 +236,15 @@ def stage(folder, name, execute, paths):
     return result
 
 
-def run_bfcl(runner, entries, labels, conditions, folder, identity, tag, rule_ids=None):
-    results = {condition: [] for condition in conditions}
-    label_map = {row["id"]: row["ground_truth"] for row in labels}
-    for index, entry in enumerate(entries):
-        offset = index % len(conditions)
-        order = list(conditions)
-        for condition in order[offset:] + order[:offset]:
-            dynamics = conditions[condition]
-            task_id = entry["id"]
-            runner.current_tag = f"{tag}/{condition}/{task_id}"
-            event("progress", f"{runner.current_tag} {index + 1}/{len(entries)}")
-            # The upstream path field can describe the tools used in the reference.
-            visible = {key: entry[key] for key in ("id", "question", "initial_config", "involved_classes")}
-            reference = label_map[task_id]
-            selected_ids = [row for domain in visible["initial_config"]
-                            for row in (rule_ids or {}).get(condition, {}).get(domain, [])]
-
-            def play():
-                record = runner.episode(visible, runner.cfg["policies"][0], dynamics=dynamics)
-                trajectory = record["trajectory"]
-                grade = score(record, visible, reference, decode_calls)
-                return {"id": task_id, "domain": "+".join(visible["involved_classes"]),
-                        "score": grade, "calls": course_holdout.reference_counts(trajectory, reference),
-                        "injected_rules": sum(map(len, (trajectory["rules"] or {}).values())),
-                        "injected_rule_ids": [row["id"] for row in selected_ids],
-                        "record": record}
-
-            row = cache(folder / condition / f"{task_id}.json",
-                        [identity, condition, visible, dynamics, selected_ids, reference],
-                        play, verify_fingerprints=True)
-            results[condition].append(row)
-    return results
-
-
-def summarize_bfcl(results):
-    baseline = {row["id"]: row["score"]["valid"] for row in results["no_adaptation"]}
-    summary = {}
-    for condition, group in results.items():
-        domains = sorted({row["domain"] for row in group})
-        def metrics(rows):
-            n = len(rows)
-            return {"success": rate(sum(row["score"]["valid"] for row in rows), n),
-                    "positive_transfer": rate(sum(not baseline[row["id"]] and row["score"]["valid"]
-                                                  for row in rows), n),
-                    "negative_transfer": rate(sum(baseline[row["id"]] and not row["score"]["valid"]
-                                                  for row in rows), n),
-                    "rule_exposure": rate(sum(row["injected_rules"] > 0 for row in rows), n),
-                    "injected_rule_count": sum(row["injected_rules"] for row in rows),
-                    "failures": dict(Counter(row["score"].get("error_type", "unknown") for row in rows
-                                             if not row["score"]["valid"])),
-                    "calls": course_holdout.call_rates(rows)}
-        summary[condition] = {"overall": metrics(group),
-                              "domains": {d: metrics([row for row in group if row["domain"] == d])
-                                          for d in domains}}
-    return summary
-
-
-def review_regressions(results, annotations):
-    """Produce an evidence queue. Exposure alone cannot attribute a failure to a rule."""
-    labels = {row["id"]: row for row in annotations}
-    base = {row["id"]: row for row in results["no_adaptation"]}
-    cases = []
-    for condition, rows in results.items():
-        if condition == "no_adaptation":
-            continue
-        for row in rows:
-            original = base[row["id"]]
-            if not original["score"]["valid"] or row["score"]["valid"]:
-                continue
-            outcome = row["record"]["trajectory"]
-            actions = {course_holdout.normalize(call) for turn in outcome["decoded"] for step in turn for call in step}
-            original_actions = {course_holdout.normalize(call) for turn in original["record"]["trajectory"]["decoded"]
-                                for step in turn for call in step}
-            candidates = [labels[key] for key in row["injected_rule_ids"]]
-            matches = []
-            for candidate in candidates:
-                try:
-                    action = course_holdout.normalize(candidate["rule"]["action_taken"])
-                except (SyntaxError, AttributeError):
-                    continue
-                if action in actions - original_actions:
-                    matches.append(candidate)
-            extraction = [x["id"] for x in matches if x["support"] == "contradicted"]
-            transfer = [x["id"] for x in matches if x["type"] == "task" and x["support"] == "supported"]
-            execution = bool(outcome["tool_errors"] or outcome["decode_errors"] or outcome["step_limit_hits"]
-                             or row["score"].get("error_type") == "pipeline:generation_limit")
-            reasons = []
-            if extraction:
-                reasons.append("candidate_incorrect_extraction")
-            if transfer:
-                reasons.append("candidate_inappropriate_transfer")
-            if execution:
-                reasons.append("observable_execution_failure")
-            cases.append({
-                "id": row["id"], "domain": row["domain"], "condition": condition, "score": row["score"],
-                "review_flags": reasons or ["insufficient_evidence"],
-                "potential_extraction_error_ids": extraction,
-                "potential_out_of_scope_ids": transfer,
-                "attribution": "insufficient",
-                "baseline_actions": original["record"]["trajectory"]["decoded"],
-                "adapted_actions": outcome["decoded"],
-            })
-    return cases
-
-
-def condition_rules(annotations, adaptations):
-    holdout = {"no_adaptation": None, **adaptations}
-    ids = {}
-    for condition, pool in (("gtta_raw", "raw"), ("gtta_evidence_filtered", "filtered"),
-                            *((kind, "raw") for kind in course_rules.KINDS)):
-        grouped = {}
-        for row in annotations:
-            if row["pool"] == pool and (condition not in course_rules.KINDS or row["type"] == condition):
-                grouped.setdefault(row["domain"], []).append(row)
-        ids[condition] = grouped
-        if condition in course_rules.KINDS:
-            holdout[condition] = {domain: [row["rule"] for row in rows] for domain, rows in grouped.items()}
-    for condition, rules in adaptations.items():
-        for domain, values in rules.items():
-            if values != [row["rule"] for row in ids[condition].get(domain, [])]:
-                raise ValueError(f"Rule IDs do not match the frozen injection order for {condition}/{domain}")
-    return holdout, ids
-
-
 def run_pipeline(folder, prepared):
-    identity, development, bank, streams, _, historical_rows, _ = prepared
-    run_id = digest(identity)
-    runner = CourseRun(folder / "frozen/abc_config.json", folder / "abc", identity["source"])
+    run_id = digest(prepared.identity)
+    runner = CourseRun(folder / "frozen/abc_config.json", folder / "abc", prepared.identity["source"])
 
     def adapt():
         runner.freeze()
         bundle = course_rules.adaptation_bundle(runner.run)
         counts = runner.audit.data["counts"]
-        feedback = read_json(runner.run / ARTIFACTS[2])
+        feedback = read_json(runner.run / EXPLORATION_EVIDENCE_FILE)
         raw = [len(group) for group in bundle["raw"].values()]
         filtered = runner.evaluation_rules()["gtta_evidence_filtered"]
         return {"stage_counts": counts, "with_feedback": rate(sum(map(bool, feedback.values())), len(feedback)),
@@ -373,13 +261,13 @@ def run_pipeline(folder, prepared):
     stage(folder, "adaptation", adapt, adaptation_files)
     adaptations = runner.evaluation_rules()
     stage(folder, "bfcl_base", lambda: summarize_bfcl(run_bfcl(
-        runner, *development, {"no_adaptation": None, **adaptations}, folder / "base_episodes",
+        runner, *prepared.development, {"no_adaptation": None, **adaptations}, folder / "base_episodes",
         run_id, "base")), lambda: (folder / "base_episodes").rglob("*.json"))
 
     def classify():
         fresh = course_rules.annotation_rows(course_rules.adaptation_bundle(runner.run))
         labels = {}
-        for tag, rows in (("historical", historical_rows), ("fresh", fresh)):
+        for tag, rows in (("historical", prepared.historical_rows), ("fresh", fresh)):
             labels[tag] = course_rules.annotate(runner.client, rows, folder / "annotations" / tag, run_id)
             write_json(folder / f"annotations/{tag}.json", labels[tag])
         return {tag: course_rules.counts(rows) for tag, rows in labels.items()}
@@ -393,7 +281,7 @@ def run_pipeline(folder, prepared):
                                     for condition, by_domain in ids.items()}})
 
     def evaluate_holdout():
-        results = run_bfcl(runner, bank["entries"], bank["labels"], holdout,
+        results = run_bfcl(runner, prepared.holdout["entries"], prepared.holdout["labels"], holdout,
                            folder / "holdout_episodes", run_id, "holdout", ids)
         cases = review_regressions(results, annotations)
         write_json(folder / "holdout_review.json", cases)
@@ -404,7 +292,7 @@ def run_pipeline(folder, prepared):
     stage(folder, "bfcl_holdout", evaluate_holdout,
           lambda: [folder / "holdout_review.json", folder / "frozen/holdout_rules.json",
                    *(folder / "holdout_episodes").rglob("*.json")])
-    stage(folder, "streams", lambda: course_stream.run(runner.client, streams, folder / "stream_episodes", run_id),
+    stage(folder, "streams", lambda: course_stream.run(runner.client, prepared.streams, folder / "stream_episodes", run_id),
           lambda: (folder / "stream_episodes").rglob("*.json"))
 
 
@@ -516,33 +404,32 @@ def main(argv=None):
     cfg = effective_config(settings)
     service = None if args.offline else service_identity(args.service_metadata)
     prepared = prepare_inputs(settings, cfg, service)
-    identity, _, bank, streams, history, _, audit = prepared
     if args.command == "check":
         if not args.offline:
             check_endpoint(cfg)
-        smoke = smoke_check(folder, identity, cfg) if args.smoke else None
-        print(json.dumps({"holdout": audit, "stream_lengths": {k: len(v) for k, v in streams.items()},
+        smoke = smoke_check(folder, prepared.identity, cfg) if args.smoke else None
+        print(json.dumps({"holdout": prepared.holdout_audit,
+                          "stream_lengths": {seed: len(tasks) for seed, tasks in prepared.streams.items()},
                           "service_checked": not args.offline, "smoke": smoke}, indent=2))
         return int(smoke is not None and not smoke["success"])
     with locked_directory(folder):
-        current = identity
-        identity = resume_identity(folder, current)
-        freeze(folder, identity, bank, streams, cfg)
+        identity = resume_identity(folder, prepared.identity)
+        freeze(folder, identity, prepared.holdout, prepared.streams, cfg)
         state = status(folder)
         if state["state"] == "complete":
-            print(json.dumps(export(folder, history), indent=2))
+            print(json.dumps(export(folder, prepared.history), indent=2))
             return 0
         repair_ledger(folder / "abc/requests.jsonl")
         with run_logging(folder, "course"):
             event("transport", f"Timeout retry policy: {TIMEOUT_RETRY[0]} retries, {TIMEOUT_RETRY[1]}s between attempts")
-            if identity != current:
+            if identity != prepared.identity:
                 event("run", "Retained verified legacy cache keys for the retry-only source update")
             try:
                 check_endpoint(cfg)
-                run_pipeline(folder, (identity, *prepared[1:]))
+                run_pipeline(folder, prepared._replace(identity=identity))
             finally:
                 repair_ledger(folder / "abc/requests.jsonl")
-                export(folder, history)
+                export(folder, prepared.history)
         return 0
 
 

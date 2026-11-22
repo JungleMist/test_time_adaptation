@@ -3,7 +3,10 @@
 from collections import Counter
 import json
 
-from .evidence_abc import ARTIFACTS, rule_fields, validate_decisions, validate_evidence
+from .evidence_abc import (
+    EXPLORATION_EVIDENCE_FILE, FILTER_DECISIONS_FILE, RAW_EVIDENCE_FILE,
+    rule_fields, validate_decisions, validate_evidence,
+)
 from .io import canonical, read_json
 from .pipeline import cache
 
@@ -24,9 +27,9 @@ Copy IDs verbatim. Use one short sentence for reason."""
 def adaptation_bundle(folder):
     return {
         "source": "fresh_abc",
-        "raw": read_json(folder / ARTIFACTS[3]),
-        "decisions": read_json(folder / ARTIFACTS[4]),
-        "observations": {key: row for episode in read_json(folder / ARTIFACTS[2]).values()
+        "raw": read_json(folder / RAW_EVIDENCE_FILE),
+        "decisions": read_json(folder / FILTER_DECISIONS_FILE),
+        "observations": {key: row for episode in read_json(folder / EXPLORATION_EVIDENCE_FILE).values()
                          for key, row in episode.items()},
     }
 

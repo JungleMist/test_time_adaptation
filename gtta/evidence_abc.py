@@ -34,9 +34,15 @@ Example drop: {"decision":"drop","source_rule_ids":["r1"],"reason":"Ordinary loo
 FILTER_BATCH_SIZE = 6
 THINK_END = re.compile(r"(?m)^\s*</think>[ \t]*(?:\r?\n|$)")
 
+RAW_RULES_FILE = "environment_dynamics.raw.json"
+FILTERED_RULES_FILE = "environment_dynamics.filtered.json"
+EXPLORATION_EVIDENCE_FILE = "exploration.evidence.json"
+RAW_EVIDENCE_FILE = "rules.raw.evidence.json"
+FILTER_DECISIONS_FILE = "rules.filtered.evidence.json"
+
 ARTIFACTS = (
-    "environment_dynamics.raw.json", "environment_dynamics.filtered.json",
-    "exploration.evidence.json", "rules.raw.evidence.json", "rules.filtered.evidence.json",
+    RAW_RULES_FILE, FILTERED_RULES_FILE, EXPLORATION_EVIDENCE_FILE,
+    RAW_EVIDENCE_FILE, FILTER_DECISIONS_FILE,
 )
 
 
@@ -229,7 +235,7 @@ class EvidenceRun(PaperRun):
 
     @stage
     def extract(self):
-        frozen = self.read_frozen_rules(ARTIFACTS[0])
+        frozen = self.read_frozen_rules(RAW_RULES_FILE)
         if frozen is not None:
             return frozen
         grouped = {domain: {} for domain in DOMAINS}
@@ -256,19 +262,19 @@ class EvidenceRun(PaperRun):
                         **rule_fields(rule), "evidence": rule["evidence"]}
         raw = {domain: [rule_fields(rule) for rule in rules.values()]
                for domain, rules in grouped.items()}
-        write_json(self.run / ARTIFACTS[0], raw)
-        write_json(self.run / ARTIFACTS[2], evidence_index)
-        write_json(self.run / ARTIFACTS[3], grouped)
+        write_json(self.run / RAW_RULES_FILE, raw)
+        write_json(self.run / EXPLORATION_EVIDENCE_FILE, evidence_index)
+        write_json(self.run / RAW_EVIDENCE_FILE, grouped)
         return raw
 
     @stage
     def filter(self):
-        frozen = self.read_frozen_rules(ARTIFACTS[1])
+        frozen = self.read_frozen_rules(FILTERED_RULES_FILE)
         if frozen is not None:
             return frozen
         self.extract()
-        grouped = read_json(self.run / ARTIFACTS[3])
-        evidence_index = {key: value for episode in read_json(self.run / ARTIFACTS[2]).values()
+        grouped = read_json(self.run / RAW_EVIDENCE_FILE)
+        evidence_index = {key: value for episode in read_json(self.run / EXPLORATION_EVIDENCE_FILE).values()
                           for key, value in episode.items()}
         filtered, audit = {}, {}
         for domain, candidates in grouped.items():
@@ -288,8 +294,8 @@ class EvidenceRun(PaperRun):
             audit[domain] = decisions
             filtered[domain] = [rule_fields(row["rule"]) for row in (decisions or [])
                                 if row["decision"] != "drop"]
-        write_json(self.run / ARTIFACTS[1], filtered)
-        write_json(self.run / ARTIFACTS[4], audit)
+        write_json(self.run / FILTERED_RULES_FILE, filtered)
+        write_json(self.run / FILTER_DECISIONS_FILE, audit)
         return filtered
 
     def filter_domain(self, domain, inputs):
@@ -345,8 +351,10 @@ class EvidenceRun(PaperRun):
         return value
 
     def evaluation_rules(self):
-        return {condition: read_json(self.run / filename)
-                for condition, filename in zip(ABC_CONDITIONS[1:], ARTIFACTS[:2], strict=True)}
+        return {
+            "gtta_raw": read_json(self.run / RAW_RULES_FILE),
+            "gtta_evidence_filtered": read_json(self.run / FILTERED_RULES_FILE),
+        }
 
     def evaluation_order(self, entries):
         for index, entry in enumerate(entries):
@@ -381,13 +389,13 @@ class EvidenceRun(PaperRun):
             report["adaptation_import"] = {key: imported[key] for key in
                                            ("source", "source_identity", "imported")}
             report["cost"]["scope"] = "Requests from this run only. Imported adaptation costs are excluded."
-        if (self.run / ARTIFACTS[2]).exists():
-            evidence = read_json(self.run / ARTIFACTS[2])
+        if (self.run / EXPLORATION_EVIDENCE_FILE).exists():
+            evidence = read_json(self.run / EXPLORATION_EVIDENCE_FILE)
             report["exploration_evidence"] = {"episodes_with_feedback": sum(map(bool, evidence.values())),
                                                "calls_with_feedback": sum(map(len, evidence.values()))}
-        if (self.run / ARTIFACTS[4]).exists():
+        if (self.run / FILTER_DECISIONS_FILE).exists():
             raw, filtered = self.evaluation_rules().values()
-            decisions = read_json(self.run / ARTIFACTS[4])
+            decisions = read_json(self.run / FILTER_DECISIONS_FILE)
             report["rule_counts"] = {domain: {"raw": len(raw[domain]), "filtered": len(filtered[domain]),
                                               "decisions": dict(Counter(row["decision"] for row in rows or [])),
                                               "filtering_failed": rows is None}

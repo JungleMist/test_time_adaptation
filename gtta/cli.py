@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .client import ModelError
 from .io import ROOT, read_json, write_json
+from .paper_config import CONDITIONS_BY_PROTOCOL
 from .pipeline import Pipeline, RunIdentityError, prepare
 from .report import summarize
 from .progress import event, run_logging
@@ -22,9 +23,9 @@ def main():
     if args.run_dir is None:
         args.run_dir = ROOT / "outputs" / args.config.stem
     try:
-        from .paper import SUBSTITUTION_PROTOCOLS, load_config
+        from .paper import load_config
         configured_protocol = load_config(args.config).get("protocol")
-        if configured_protocol in ("bfcl_paper_dg_v1", *SUBSTITUTION_PROTOCOLS) and args.command != "offline-check":
+        if configured_protocol in CONDITIONS_BY_PROTOCOL and args.command != "offline-check":
             if args.command == "doctor" or args.split != "dev" or args.split_file != ROOT / "data/splits/smoke.json":
                 raise ValueError("Paper protocols use the full category; use python -m gtta.paper check/run without dev/test split options")
             from .paper import main as paper_main
@@ -51,10 +52,7 @@ def main():
                 if args.command == "doctor":
                     result = pipeline.client.complete([{"role": "user", "content": "Reply with OK."}], "policy", "doctor", max_tokens=16)
                     write_json(args.run_dir / "doctor.json", {"status": "ok", "reply": result})
-                elif args.command == "evaluate":
-                    pipeline.evaluate(args.split)
-                    result = summarize(args.run_dir, args.split)
-                elif args.command == "run":
+                elif args.command in ("evaluate", "run"):
                     pipeline.evaluate(args.split)
                     result = summarize(args.run_dir, args.split)
                 else:

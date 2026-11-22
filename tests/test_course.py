@@ -67,16 +67,19 @@ class CourseTests(unittest.TestCase):
         expected_coverage = coverage()
 
         def tiny_inputs(*args):
-            identity, dev, bank, streams, history, annotation, audit = prepare(*args)
+            prepared = prepare(*args)
+            bank = prepared.holdout
+            entries, labels = prepared.development
             # Independent reduction of the fixture workload; real input validation ran above.
-            identity["test_fixture"] = True
+            prepared.identity["test_fixture"] = True
             indices = [next(i for i, entry in enumerate(bank["entries"]) if entry["involved_classes"] == [domain])
                        for domain in (course.course_holdout.FILES, course.course_holdout.VEHICLE)]
             bank = {**bank, "entries": [bank["entries"][i] for i in indices],
                     "labels": [bank["labels"][i] for i in indices]}
-            tasks = next(iter(streams.values()))
+            tasks = next(iter(prepared.streams.values()))
             streams = {"fixture": [tasks[0], tasks[12], tasks[13], tasks[18]]}
-            return identity, (dev[0][:1], dev[1][:1]), bank, streams, history, annotation[:1], audit
+            return prepared._replace(development=(entries[:1], labels[:1]), holdout=bank,
+                                     streams=streams, historical_rows=prepared.historical_rows[:1])
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
