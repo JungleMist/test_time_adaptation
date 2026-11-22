@@ -7,7 +7,7 @@ from pathlib import Path
 from gtta.decoding import settings
 from gtta.decoding.flexible import decode
 from gtta.agent import run_episode
-from gtta.io import read_jsonl
+from gtta.io import ROOT, read_json, read_jsonl
 from gtta.pipeline import make_split, source_files
 from gtta.upstream import BFCL, docs_for
 
@@ -70,7 +70,7 @@ class FlexibleDecodingTests(unittest.TestCase):
             self.assertNotEqual(decode(raw,self.docs,{**self.options,key:False}).status,'calls')
 
     def test_retry_executes_only_corrected_call_and_keeps_original(self):
-        cfg=json.loads(Path('configs/deepseek_smoke.json').read_text())
+        cfg=read_json(ROOT / "configs/gpt_official.json")
         split=make_split(cfg)
         entry=next(r for r in read_jsonl(BFCL/'data/BFCL_v3_multi_turn_base_val.json')
                    if r['id']==split['bootstrap_dev_ids']['GorillaFileSystem'])
@@ -91,8 +91,8 @@ class FlexibleDecodingTests(unittest.TestCase):
         self.assertEqual(log['turns'][0]['stop_reason'],'explicit_stop')
 
     def test_pipeline_propagates_mode_and_snapshots_nested_package(self):
-        from gtta.pipeline import Pipeline, prepare
-        cfg=json.loads(Path('configs/deepseek_smoke.json').read_text())
+        from gtta.pipeline import Pipeline, RunIdentityError, prepare
+        cfg=read_json(ROOT / "configs/gpt_official.json")
         cfg['decoding']={'mode':'flexible','repair_attempts':0}
         cfg['benchmark']['domains']=['GorillaFileSystem']
         cfg['adaptation']['goals_per_domain']=1
@@ -103,13 +103,14 @@ class FlexibleDecodingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);config=root/'config.json';split=root/'split.json'
             config.write_text(json.dumps(cfg));prepare(config,split)
-            pipeline=Pipeline(config,split,root/'run',client=Scripted())
+            pipeline=Pipeline(config,split,root/'run',client=Scripted(),verify_fingerprints=True)
             trajectory=pipeline.explore()[0]
             self.assertEqual(trajectory['decoding']['mode'],'flexible')
             self.assertEqual(trajectory['tool_calls'],1)
             self.assertTrue((root/'run/source_snapshot/gtta/decoding/flexible.py').exists())
             cfg['decoding']['repair_attempts']=1;config.write_text(json.dumps(cfg))
-            with self.assertRaises(ValueError): Pipeline(config,split,root/'run',client=Scripted())
+            with self.assertRaises(RunIdentityError):
+                Pipeline(config, split, root / 'run', client=Scripted(), verify_fingerprints=True)
 
     def test_nested_source_files_are_fingerprinted(self):
         self.assertIn('gtta/decoding/flexible.py',source_files())

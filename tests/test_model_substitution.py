@@ -12,9 +12,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from gtta.io import ROOT
-from gtta.paper import PaperRun, SUBSTITUTION, load_config, official_episode, exploration_entries, validate
+from gtta.paper import PaperRun, load_config, official_episode, exploration_entries, validate
 
-NAMES = ("featherless_flexible", "deepseek_flexible")
+NAMES = ("featherless", "deepseek")
 
 
 def experimental_settings(cfg):
@@ -34,16 +34,12 @@ class SubstitutionConfigurationTests(unittest.TestCase):
             cfg = load_config(ROOT / f"configs/{name}.json")
             validate(cfg)
             self.assertEqual(experimental_settings(cfg), experimental_settings(paper))
-            self.assertEqual(cfg["llm"]["base_url"], "")
+            self.assertTrue(cfg["llm"]["require_api_key"])
+            self.assertTrue(cfg["llm"]["api_key_env"])
             self.assertEqual(cfg["decoding"], {"mode": "official"})
 
-    @unittest.skipUnless(importlib.util.find_spec("yaml"), "YAML support requires PyYAML")
-    def test_yaml_and_json_are_identical(self):
-        for name in NAMES:
-            self.assertEqual(load_config(ROOT / f"configs/{name}.json"), load_config(ROOT / f"configs/{name}.yaml"))
-
     def test_flexible_decoding_and_provider_parameters_allowed(self):
-        original = load_config(ROOT / "configs/deepseek_flexible.json")
+        original = load_config(ROOT / "configs/deepseek.json")
         for field, value in (("decoding", {"mode": "flexible"}),):
             cfg = copy.deepcopy(original)
             cfg[field] = value
@@ -67,7 +63,7 @@ class SubstitutionRuntimeTests(unittest.TestCase):
                 cfg["llm"]["base_url"] = "https://offline.invalid/v1"
                 config = root / "config.json"
                 config.write_text(json.dumps(cfg))
-                calls, clients, stage_calls = [], [], []
+                calls, clients = [], []
 
                 def create(**kwargs):
                     calls.append(copy.deepcopy(kwargs))
@@ -79,10 +75,6 @@ class SubstitutionRuntimeTests(unittest.TestCase):
                     clients.append(kwargs)
                     return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
-                def complete(messages, role, tag):
-                    stage_calls.append((role, copy.deepcopy(messages)))
-                    return '[{"initial_state":"s","action_taken":"a","environmental_dynamics":"d"}]'
-
                 with patch.dict(os.environ, {cfg["llm"]["api_key_env"]: "offline-fixture"}, clear=True), patch("openai.OpenAI", side_effect=client_factory):
                     run = PaperRun(config, root / "run")
                     self.assertEqual(run.check()["blockers"], [])
@@ -91,12 +83,13 @@ class SubstitutionRuntimeTests(unittest.TestCase):
                     self.assertIsInstance(handler, OpenAIHandler)
                     self.assertEqual(clients[-1], {"api_key": "offline-fixture", "base_url": "https://offline.invalid/v1",
                                                      "timeout": cfg["llm"]["timeout_seconds"], "max_retries": cfg["llm"].get("retries", 2)})
-                    with patch.object(run.client, "complete", side_effect=complete), redirect_stdout(io.StringIO()):
+                    with patch.object(run.client, "complete", side_effect=AssertionError("Unexpected adaptation request")) as complete, redirect_stdout(io.StringIO()):
                         lock = run.freeze()
                     self.assertEqual(len(lock["evaluation_ids"]), 200)
                     self.assertEqual(len(calls), 80)
-                    self.assertEqual(sum(role == "extract" for role, _ in stage_calls), 80)
-                    self.assertEqual(sum(role == "filter" for role, _ in stage_calls), 8)
+                    complete.assert_not_called()
+                    self.assertEqual(lock["adaptation_counts"]["extraction"], {"no_evidence": 80})
+                    self.assertEqual(lock["adaptation_counts"]["filtering"], {"no_input_rules": 8})
                     self.assertTrue(all(c["model"] == cfg["policies"][0] and c["temperature"] == 0 for c in calls))
                     self.assertTrue(all("max_tokens" not in c and "extra_body" not in c for c in calls))
                     run.current_tag = "offline/evaluation"

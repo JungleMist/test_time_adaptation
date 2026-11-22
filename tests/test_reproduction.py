@@ -49,7 +49,7 @@ class PipelineFixtureClient:
 class OfficialAdapterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.config = read_json(ROOT / "configs/deepseek_smoke.json")
+        cls.config = read_json(ROOT / "configs/gpt_official.json")
         cls.split = make_split(cls.config)
         cls.dev = {r["id"]: r for r in read_jsonl(BFCL / "data/BFCL_v3_multi_turn_base_val.json")}
         cls.references = {r["id"]: r["ground_truth"] for r in read_jsonl(BFCL / "data/possible_answer/BFCL_v3_multi_turn_base_val.json")}
@@ -68,7 +68,7 @@ class OfficialAdapterTests(unittest.TestCase):
         self.assertFalse(grade(self.dev[task_id], [[] for _ in reference], reference)["valid"])
 
     def test_empty_content_policy_returns_and_other_roles_retry(self):
-        cfg = read_json(ROOT / "configs/deepseek_smoke.json")["llm"]
+        cfg = read_json(ROOT / "configs/deepseek.json")["llm"]
         empty = json.dumps({"model": "x", "id": "r", "choices": [
             {"message": {"content": ""}, "finish_reason": "stop"}], "usage": {}}).encode()
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-secret"}):
@@ -155,7 +155,7 @@ class PipelineTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.folder = Path(self.temp.name)
-        self.config = read_json(ROOT / "configs/deepseek_smoke.json")
+        self.config = read_json(ROOT / "configs/gpt_official.json")
         self.config["benchmark"].update(domains=["GorillaFileSystem"], dev_per_domain=1, test_per_domain=1)
         self.config["adaptation"].update(goals_per_domain=1, max_steps=4)
         self.config_path = self.folder / "config.json"
@@ -305,7 +305,7 @@ class PipelineTests(unittest.TestCase):
 
 class ClientTests(unittest.TestCase):
     def test_http401_is_recorded_once_without_secret_or_fabricated_usage(self):
-        cfg = read_json(ROOT / "configs/deepseek_smoke.json")["llm"]
+        cfg = read_json(ROOT / "configs/deepseek.json")["llm"]
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"DEEPSEEK_API_KEY": "private-test-secret"}):
             ledger = Path(directory) / "requests.jsonl"
             client = Client(cfg, ledger)
@@ -318,7 +318,7 @@ class ClientTests(unittest.TestCase):
             self.assertNotIn("usage", records[0])
 
     def test_failed_requests_count_towards_budget(self):
-        cfg = read_json(ROOT / "configs/deepseek_smoke.json")["llm"]
+        cfg = read_json(ROOT / "configs/deepseek.json")["llm"]
         cfg["max_requests"] = 1
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"DEEPSEEK_API_KEY": "test-secret"}):
             client = Client(cfg, Path(directory) / "requests.jsonl")
