@@ -61,6 +61,7 @@ def source_files():
 
 
 def ordered_subset(rows, cls, count, seed):
+    """Select `count` pure-domain tasks deterministically using `SHA256([seed, task_id])`."""
     # Pure-domain episodes give an interpretable minimum experiment.
     candidates = [r for r in rows if r["involved_classes"] == [cls]]
     candidates.sort(key=lambda r: digest([seed, r["id"]]))
@@ -70,6 +71,7 @@ def ordered_subset(rows, cls, count, seed):
 
 
 def make_split(cfg):
+    """Build deterministic, disjoint dev/test pure-domain task splits and bootstrap IDs."""
     validate_config(cfg)
     ensure_upstream()
     data = BFCL / "data"
@@ -161,12 +163,14 @@ class Pipeline:
                      verify_fingerprints=self.verify_fingerprints)
 
     def entries(self, split):
+        """Return ordered deep copies of the frozen `dev` or `test` split entries."""
         source = "val" if split == "dev" else "test"
         rows = {r["id"]: r for r in read_jsonl(BFCL / f"data/BFCL_v3_multi_turn_base_{source}.json")}
         return [copy.deepcopy(rows[i]) for i in self.split[f"{split}_ids"]]
 
     @stage
     def synthesize(self):
+        """Generate `goals_per_domain` exploration goals per domain from tool schemas."""
         goals = {}
         count = self.cfg["adaptation"]["goals_per_domain"]
         domains = self.cfg["benchmark"]["domains"]
@@ -184,6 +188,7 @@ class Pipeline:
 
     @stage
     def explore(self):
+        """Run exploration episodes in isolated simulator environments seeded from dev scenarios."""
         goals = self.synthesize()
         dev = {r["id"]: r for r in read_jsonl(BFCL / "data/BFCL_v3_multi_turn_base_val.json")}
         trajectories = []
@@ -202,6 +207,12 @@ class Pipeline:
 
     @stage
     def extract(self):
+        """Extract raw DG triples and match each `action_taken` against observed trajectory steps.
+
+        Tracks `action_observed` in `rules.raw.evidence.json` for provenance
+        auditing without silently discarding extractions whose action string did
+        not match an executed call.
+        """
         trajectories = self.explore()
         raw = {cls: [] for cls in self.cfg["benchmark"]["domains"]}
         evidence = []
@@ -249,6 +260,7 @@ class Pipeline:
 
     @stage
     def filter(self):
+        """Filter raw rules per domain while requiring traceable `source_rule_ids`."""
         raw, evidence = self.extract()
         filtered = {}
         provenance = []
@@ -301,6 +313,7 @@ class Pipeline:
 
     @stage
     def evaluate(self, split="dev"):
+        """Evaluate `no_adaptation`, `gtta_raw`, and `gtta_filtered` on `dev` or frozen `test`."""
         if split not in ("dev", "test"):
             raise ValueError("Unknown evaluation split")
         raw, filtered = self.filter()
@@ -329,6 +342,7 @@ class Pipeline:
                     lambda entry=entry, rules=rules: run_episode(entry, self.client, self.cfg["evaluation"]["max_steps"], dynamics=rules, decoding=self.cfg.get("decoding"),
                                                                tag_prefix=f"evaluate/{split}/{condition}/"))
                 result = grade(entry, trajectory["decoded"], labels[entry["id"]])
+                # Also grade every conversation prefix `[1..n]` to measure cumulative turn propagation.
                 prefix_checks = [grade(entry, trajectory["decoded"][:n], labels[entry["id"]][:n])["valid"]
                                  for n in range(1, len(labels[entry["id"]]) + 1)]
                 row = {"id": entry["id"], "condition": condition, "classes": entry["involved_classes"],
@@ -342,5 +356,6 @@ class Pipeline:
 
 
 def validate_rule(rule):
+    """Ensure a rule dict provides non-empty strings for all three DG fields."""
     if not isinstance(rule, dict) or any(not isinstance(rule.get(k), str) or not rule[k].strip() for k in RULE_FIELDS):
         raise ValueError(f"Dynamics must contain nonempty string fields {RULE_FIELDS}")

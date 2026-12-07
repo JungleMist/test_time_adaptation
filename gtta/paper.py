@@ -37,15 +37,18 @@ PACKAGES = ("openai", "overrides", "tenacity", "tree-sitter", "tree-sitter-java"
 
 
 def full_entries():
+    """Load the official 200-task BFCLv3 `multi_turn_base` evaluation set."""
     return read_jsonl(BFCL / "data/BFCL_v3_multi_turn_base.json")
 
 
 def exploration_entries():
+    """Load the 80 official exploration goals (10 per domain), preserving upstream quirks."""
     # Deliberately preserve the published notebook's unwrapped scenarios/MessageAPI workaround.
     return read_jsonl(BFCL / "data/multi_turn_exploration.json")
 
 
 def coverage():
+    """Verify and summarize full 200-task / 80-goal BFCLv3 `multi_turn_base` coverage."""
     rows, goals = full_entries(), exploration_entries()
     counts = Counter(c for r in rows for c in r["involved_classes"])
     goal_counts = Counter(c for r in goals for c in r["involved_classes"])
@@ -92,6 +95,11 @@ def jsonable(value):
 
 @contextmanager
 def flags(exploration=False, dynamics=False):
+    """Temporarily set upstream BFCL environment toggles for handler prompt selection.
+
+    Disables tutorial prompting and parametric adaptation (`PA_STEPS=0`,
+    `PA_LR=0`) so only nonparametric Dynamics Grounding is active.
+    """
     updates = {"USE_EXPLORATION_PROMPT": str(exploration), "USE_ENV_DYNAMICS_PROMPT": str(dynamics),
                "USE_TUTORIAL_PROMPT": "False", "PA_STEPS": "0", "PA_LR": "0"}
     old = {k: os.environ.get(k) for k in updates}
@@ -107,7 +115,12 @@ def flags(exploration=False, dynamics=False):
 
 
 def official_episode(entry, handler, exploration=False, dynamics=None):
-    """Call the actual upstream methods, including the original >20 boundary."""
+    """Run one exploration or evaluation episode through the pinned upstream handler.
+
+    Preserves the official handler's exact prompt assembly, `count > 20` step
+    boundary (up to 21 actions/turn), and turn-ending decode semantics inside an
+    isolated `paper_<uuid>` simulator namespace.
+    """
     entry = copy.deepcopy(entry)
     entry["function"] = [d for cls in entry["involved_classes"]
                          for d in read_jsonl(BFCL / "data/multi_turn_func_doc" / f"{DOMAINS[cls]}.json")]
@@ -127,7 +140,7 @@ def official_episode(entry, handler, exploration=False, dynamics=None):
 
 
 def format_interaction(record, environment):
-    """Literal extract_dynamics.ipynb formatter; raise on unsupported step shapes."""
+    """Literal `extract_dynamics.ipynb` formatter; raises on unsupported step shapes."""
     turn = record["inference_log"][1]
     goal = turn["begin_of_turn_query"][1]["content"].replace("Goal: ", "").strip()
     output = "Environment:\n" + environment + "\nGoal:\n" + goal + "\nInteraction Log:\n"
@@ -146,6 +159,7 @@ def format_interaction(record, environment):
 
 
 def extraction_array(text):
+    """Replicate `extract_dynamics.ipynb` JSON array slicing and dict filtering."""
     match = re.search(r"\[.*\]", text, re.DOTALL)
     value = json.loads(match.group(0) if match else text)
     if not isinstance(value, list):
@@ -155,7 +169,15 @@ def extraction_array(text):
 
 
 def score(record, entry, ground_truth, decoder):
-    """Mirror eval_runner.multi_turn_runner without importing unrelated provider SDKs."""
+    """Grade one episode using BFCLv3 `multi_turn_checker` inside `isolated_grading`.
+
+    - For `flexible` records (`"trajectory"` present): marks `generation_limit`
+      and `step_limit_hits` as explicit pipeline failures first, then grades the
+      exact executed calls (`trajectory["decoded"]`) without re-parsing raw text.
+    - For `official` handler records: re-decodes raw assistant outputs per turn
+      with `decoder` and filters empty results via `is_empty_execute_response`,
+      mirroring `eval_runner.multi_turn_runner` without importing unrelated SDKs.
+    """
     from bfcl.eval_checker.multi_turn_eval.multi_turn_checker import multi_turn_checker
     from bfcl.eval_checker.multi_turn_eval.multi_turn_utils import is_empty_execute_response
     raw = record["result"]
@@ -296,6 +318,7 @@ class PaperRun:
         return Client(cfg, self.ledger)
 
     def episode(self, entry, policy, handler=None, exploration=False, dynamics=None, repeat_recovery=False):
+        """Dispatch one exploration or evaluation episode to `official` or `flexible` execution."""
         if self.backend == "official":
             if handler is None:
                 if policy not in self.handlers:
@@ -307,6 +330,9 @@ class PaperRun:
         cfg["temperature"] = self.cfg["policy_temperature"]
         client = self.episode_client(cfg)
         try:
+            # Official step boundary allows up to 21 actions per turn (`count > 20`).
+            # Only ABC exploration enables `improve_exploration`, and only evaluation
+            # arms enforce `policy_max_tokens` (when configured) or `repeat_recovery`.
             trajectory = run_episode(entry, client, 21, dynamics=dynamics, exploration=exploration,
                                      tag_prefix=self.current_tag.rsplit("/", 1)[0] + "/", decoding=self.decoding,
                                      improve_exploration=exploration and self.cfg["protocol"] == ABC_PROTOCOL,
@@ -353,6 +379,16 @@ class PaperRun:
         return value
 
     def handler(self, policy):
+        """Construct an upstream BFCL handler wired to the configured provider and audit ledger.
+
+        Supports three policy paths:
+          - Model substitution: instantiates `OpenAIHandler` without calling its
+            constructor (so `OPENAI_API_KEY` is optional) and wraps
+            `generate_with_backoff` to enforce configured temperature/extra_body.
+          - Original GPT-4.1: uses `OpenAIHandler` with explicit OpenAI base URL.
+          - Original Qwen2.5-14B: loads local tokenizer/config for prompt length
+            accounting against a vLLM completions server.
+        """
         from openai import OpenAI
         # Avoid inherited shell flags accidentally loading a dynamics file in __init__.
         with flags():
@@ -446,7 +482,7 @@ class PaperRun:
 
     @stage
     def synthesize(self):
-        """Optional fresh goal generation; published-goal replay does not call this."""
+        """Optional fresh goal generation (10/domain); published-goal replay skips this."""
         generated = []
         for cls, environment in DOMAINS.items():
             docs = read_jsonl(BFCL / "data/multi_turn_func_doc" / f"{environment}.json")
@@ -472,6 +508,7 @@ class PaperRun:
 
     @stage
     def explore(self):
+        """Stage 1 (Exploration): run the 80 exploration episodes without injected rules."""
         rows = exploration_entries() if self.cfg["exploration_source"] == "upstream_artifact" else self.synthesize()
         output = []
         policy = self.cfg["llm"]["models"]["policy"]
@@ -486,6 +523,12 @@ class PaperRun:
 
     @stage
     def extract(self):
+        """Stage 2 (Extraction): derive candidate dynamics triples per exploration trace.
+
+        Formats only executed calls and simulator feedback via `observed_interaction`
+        (no privileged state), skips zero-feedback traces as `no_evidence`, validates
+        the 3-field triple schema, and groups raw rules by domain.
+        """
         records = self.explore()
         grouped = {cls: [] for cls in DOMAINS}
         by_id = {r["id"]: r for r in exploration_entries()}
@@ -513,6 +556,12 @@ class PaperRun:
 
     @stage
     def filter(self):
+        """Stage 3 (Filtering): consolidate raw rules per domain via `filter_env_dynamics.txt`.
+
+        Domains with empty raw inputs record `no_input_rules`. If a domain filter
+        call fails validation/parsing, its error stays flagged in `TaskAudit`
+        while returning `[]` so downstream degradation remains auditable.
+        """
         raw = self.extract()
         grouped = {}
         for index, (cls, rules) in enumerate(raw.items(), 1):
@@ -557,15 +606,24 @@ class PaperRun:
         return value
 
     def evaluation_order(self, entries):
+        """Yield `(index, entry, condition)` in sequential arm order (overridden for rotating arms)."""
         for condition in self.cfg["conditions"]:
             for index, entry in enumerate(entries, 1):
                 yield index, entry, condition
 
     def evaluation_rules(self):
+        """Return rule pools keyed by condition name (`no_adaptation` maps to `None`)."""
         return {"gtta_filtered": read_json(self.run / "environment_dynamics.filtered.json")}
 
     @stage
     def evaluate(self, policies):
+        """Stage 4 (Evaluation): evaluate frozen rule pools over all 200 BFCL tasks.
+
+        Each task resets simulator state and conversation history cleanly.
+        Runtime episode errors stay in the 200-task denominator (`valid=False`,
+        `pipeline:episode_error`) rather than being dropped, then scores and
+        BFCL-formatted trajectories are written before generating `summary.json`.
+        """
         lock_path = self.run / "evaluation.freeze.json"
         if not lock_path.exists():
             raise ValueError("Run freeze after extraction/filtering before evaluating")
@@ -612,6 +670,7 @@ class PaperRun:
 
     @stage
     def report(self):
+        """Aggregate 200-task success rates, degradation flags, and paper reference targets."""
         results = {}
         for policy in self.cfg["policies"]:
             slug = policy_slug(self.cfg, policy)
@@ -631,6 +690,7 @@ class PaperRun:
                  "reproduction_differences": self.pipeline_metadata(),
                  "protocol": self.cfg["protocol"], "models": self.cfg["llm"]["models"],
                  "paper_original_models": not self.substitution,
+                 # Reference targets from Chen et al. Table 2 only; never measurements of substitute runs.
                  "paper_reference_only": {"gpt41": {"no_adaptation": .555, "gtta_filtered": .64},
                                           "qwen25_14b": {"no_adaptation": .185, "gtta_filtered": .22}},
                  "note": "Paper values are targets, never measurements from this run."}

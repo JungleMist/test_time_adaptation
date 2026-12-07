@@ -1,4 +1,12 @@
-"""New BFCL simulator tasks and reference-call diagnostics for Project 9."""
+"""Deterministic 48-task compositional BFCL holdout and reference-call diagnostics.
+
+Generates 48 unseen multi-turn tasks across `GorillaFileSystem` (3 templates x
+8 instances) and `VehicleControlAPI` (3 templates x 8 instances) under a fixed
+seed, verifies zero overlap (ID, prompt, initial state, and multi-turn call
+signature) against all 200 BFCL `multi_turn_base` tasks, replays every
+reference trajectory through the real BFCL simulator, and provides AST-normalized
+call precision/recall diagnostics.
+"""
 
 import ast
 from collections import Counter
@@ -13,6 +21,7 @@ VEHICLE = "VehicleControlAPI"
 
 
 def filesystem(index, variant):
+    """Build one of three multi-turn `GorillaFileSystem` compositional task templates."""
     name = f"map-{index}.txt"
     copy = f"snapshot-{index}.txt"
     payload = f"zone {index}\ninspection complete"
@@ -42,6 +51,7 @@ def filesystem(index, variant):
 
 
 def vehicle(index, variant):
+    """Build one of three multi-turn `VehicleControlAPI` compositional task templates."""
     doors = ("driver", "passenger", "rear_left", "rear_right")
     first, second = doors[index % 4], doors[(index + 1) % 4]
     amount = index % 7 + 2
@@ -77,6 +87,7 @@ def vehicle(index, variant):
 
 
 def generate(seed):
+    """Deterministically construct 48 shuffled holdout tasks (2 domains x 3 templates x 8 cases)."""
     rng = random.Random(seed)
     cases = []
     for domain, builder in ((FILES, filesystem), (VEHICLE, vehicle)):
@@ -103,10 +114,17 @@ def generate(seed):
 
 
 def signature(turns):
+    """Extract per-turn bare function-name sequence to detect structural template overlap."""
     return tuple(tuple(call.split("(", 1)[0].rsplit(".", 1)[-1] for call in turn) for turn in turns)
 
 
 def validate(bank, dev_entries, dev_labels):
+    """Verify holdout non-overlap with `multi_turn_base` and pass live BFCL reference grading.
+
+    Checks uniqueness across ID, prompt digest, initial-state digest, and
+    multi-turn call signature, then executes every reference call in a live
+    `Environment` and asserts `grade(...)["valid"]` is True.
+    """
     dev_ids = {entry["id"] for entry in dev_entries}
     dev_goals = {digest(entry["question"]) for entry in dev_entries}
     dev_states = {digest(entry["initial_config"]) for entry in dev_entries}
@@ -138,12 +156,14 @@ def validate(bank, dev_entries, dev_labels):
 
 
 def normalize(call):
+    """Canonicalize a call string to `(func_name, positional_ast, sorted_kwarg_ast)`."""
     expression = ast.parse(call, mode="eval").body
     return (ast.unparse(expression.func), tuple(ast.dump(arg) for arg in expression.args),
             tuple(sorted((kw.arg or "", ast.dump(kw.value)) for kw in expression.keywords)))
 
 
 def reference_counts(trajectory, reference):
+    """Count turn-aligned multiset matches against reference calls plus visible tool errors."""
     actual = [[normalize(call) for step in turn for call in step] for turn in trajectory["decoded"]]
     expected = [[normalize(call) for call in turn] for turn in reference]
     matches = sum(sum((Counter(a) & Counter(b)).values()) for a, b in zip(actual, expected, strict=True))
@@ -152,6 +172,7 @@ def reference_counts(trajectory, reference):
 
 
 def call_rates(rows):
+    """Aggregate reference precision, reference recall, and visible tool-error rate."""
     total = Counter()
     for row in rows:
         total.update(row["calls"])

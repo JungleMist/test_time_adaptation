@@ -1,10 +1,16 @@
-"""Opt-in robust decoding; official behavior remains the default."""
+"""Decoding backend configuration separating official and flexible modes.
+
+`official` preserves the pinned upstream AST/eval decoding behavior with zero
+retries, whereas `flexible` enables conservative format recovery, JSON
+tool-call parsing, strict schema validation, and bounded repair attempts.
+"""
 DEFAULTS = {'mode': 'official', 'extract_unique_call_block': True,
             'accept_json_calls': True, 'normalize_bare_json_constants': True,
             'repair_attempts': 0}
 
 
 def settings(config=None):
+    """Validate and normalize decoding options against mode-specific invariants."""
     if config is not None and not isinstance(config, dict):
         raise ValueError('decoding must be an object')
     config = config or {}

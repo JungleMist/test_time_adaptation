@@ -1,15 +1,24 @@
-"""Check documented arguments without guessing or coercing supplied values."""
+"""Strict, non-coercive argument validation against BFCL tool schemas.
+
+Rejects unknown tools, unknown parameters, missing required fields, out-of-enum
+values, and type mismatches without coercing types (for example, `bool` is
+never accepted as `integer`), ensuring bad calls trigger repair instead of
+corrupting simulator state.
+"""
 import math
 
 
 class InvalidArguments(ValueError):
+    """Raised when a parsed call violates the target tool's JSON parameter schema."""
     pass
 
 
 def check_value(value, schema, path):
+    """Recursively validate a parsed literal argument against a JSON-schema node."""
     kind = schema.get('type')
     checks = {
         'string': lambda: isinstance(value, str),
+        # Check exact `type(value) is ...` so Python's `bool` subclass of `int` is rejected.
         'boolean': lambda: type(value) is bool,
         'integer': lambda: type(value) is int,
         'number': lambda: type(value) is int or (type(value) is float and math.isfinite(value)),
@@ -40,6 +49,7 @@ def check_value(value, schema, path):
 
 
 def validate_calls(calls, documents):
+    """Validate every decoded `Call` against the episode's documented BFCL tools."""
     docs = {doc['name']: doc for doc in documents}
     for call in calls:
         if call.name not in docs:

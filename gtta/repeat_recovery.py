@@ -1,4 +1,11 @@
-"""Paired evaluation of a one-time recovery hint using frozen B rules."""
+"""Paired ablation of an in-turn loop-recovery hint using frozen Pool B rules.
+
+Compares `gtta_raw` (control) against `gtta_raw_recovery`, which appends
+`RECOVERY_HINT` once per turn whenever `repeated_step` detects three
+consecutive steps with identical calls and identical responses. Both arms share
+identical frozen rules, policy settings, and decoding so any accuracy/token
+difference isolates the in-turn loop-breaking control.
+"""
 import json
 from collections import Counter
 
@@ -40,21 +47,25 @@ class FrozenRulesRun(PaperRun):
         return lock
 
 class RecoveryRun(FrozenRulesRun):
+    """Evaluate `gtta_raw` vs `gtta_raw_recovery` in alternating per-task order."""
     frozen_rules_protocol = RECOVERY_PROTOCOL
 
     def frozen_inputs(self):
         return {**super().frozen_inputs(), "recovery_hint": RECOVERY_HINT}
 
     def evaluation_rules(self):
+        """Inject the exact same frozen Pool B rules into both paired arms."""
         return dict.fromkeys(RECOVERY_CONDITIONS, read_json(self.raw))
 
     def evaluation_order(self, entries):
+        """Alternate arm order (`AB` / `BA`) across tasks to balance order effects."""
         for index, entry in enumerate(entries):
             order = RECOVERY_CONDITIONS if index % 2 == 0 else reversed(RECOVERY_CONDITIONS)
             for condition in order:
                 yield index + 1, entry, condition
 
     def check(self):
+        """Scan historical Pool B trajectories offline to catalog 3-step loop triggers."""
         result = super().check()
         trajectory_file = "BFCL_v3_multi_turn_base_result.json"
         rows = read_jsonl(self.source / "official_results/model/gtta_raw" / trajectory_file)
@@ -67,6 +78,7 @@ class RecoveryRun(FrozenRulesRun):
             hits = []
             for turn_index, turn in enumerate(row["trajectory"]["turns"]):
                 steps = turn["steps"]
+                # Mirror live trigger eligibility: requires 3 steps and >=1 step left (`min(20, ...)`).
                 for i in range(2, min(20, len(steps))):
                     if repeated_step(steps[i-2:i+1]):
                         hits.append({"turn": turn_index, "after_step": i+1})
@@ -79,6 +91,7 @@ class RecoveryRun(FrozenRulesRun):
         return result
 
     def report(self):
+        """Report paired accuracy delta, `step_limit` shifts, arm costs, and live hint triggers."""
         result = super().report()
         result.pop("paper_reference_only")
         result["note"] = "Paired repeat-recovery experiment on fixed BFCL tasks using frozen raw rules."

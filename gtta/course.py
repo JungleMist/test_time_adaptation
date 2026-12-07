@@ -237,10 +237,25 @@ def stage(folder, name, execute, paths):
 
 
 def run_pipeline(folder, prepared):
+    """Execute the 5-stage course experiment suite using shared frozen rules and scope labels.
+
+    Stages run sequentially with shared provenance:
+      1. `adaptation`: explore 80 goals, extract evidence-linked raw rules (Pool B),
+         filter into Pool C, and freeze rule artifacts.
+      2. `bfcl_base`: evaluate `no_adaptation`, `gtta_raw`, and `gtta_evidence_filtered`
+         across all 200 BFCLv3 `multi_turn_base` tasks (`policy_max_tokens=512`).
+      3. `taxonomy`: annotate both the historical corpus and fresh raw/filtered rules
+         on the 3x3 scope/support rubric (`course_rules`).
+      4. `bfcl_holdout`: evaluate 6 scope-separated arms on 48 unseen compositional
+         tasks (`course_holdout`) and generate the regression review queue.
+      5. `streams`: evaluate 3 seeded 30-task `echo` streams across 4 memory arms
+         across the `v1` overwrite -> `v2` append semantic shift (`course_stream`).
+    """
     run_id = digest(prepared.identity)
     runner = CourseRun(folder / "frozen/abc_config.json", folder / "abc", prepared.identity["source"])
 
     def adapt():
+        """Run shared exploration, evidence-linked extraction, batch filtering, and freeze."""
         runner.freeze()
         bundle = course_rules.adaptation_bundle(runner.run)
         counts = runner.audit.data["counts"]
@@ -265,6 +280,7 @@ def run_pipeline(folder, prepared):
         run_id, "base")), lambda: (folder / "base_episodes").rglob("*.json"))
 
     def classify():
+        """Annotate both historical and fresh raw/filtered rules with 3x3 scope/support labels."""
         fresh = course_rules.annotation_rows(course_rules.adaptation_bundle(runner.run))
         labels = {}
         for tag, rows in (("historical", prepared.historical_rows), ("fresh", fresh)):
@@ -281,6 +297,7 @@ def run_pipeline(folder, prepared):
                                     for condition, by_domain in ids.items()}})
 
     def evaluate_holdout():
+        """Evaluate the 6 scope-separated rule pools on the 48 holdout tasks and triage regressions."""
         results = run_bfcl(runner, prepared.holdout["entries"], prepared.holdout["labels"], holdout,
                            folder / "holdout_episodes", run_id, "holdout", ids)
         cases = review_regressions(results, annotations)

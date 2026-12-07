@@ -8,6 +8,7 @@ from .io import append_jsonl, read_json, write_json
 from .progress import event
 
 VERSION = "resilient_v1"
+# Required triple schema for Dynamics Grounding rules across extraction, filtering, and prompt injection.
 FIELDS = ("initial_state", "action_taken", "environmental_dynamics")
 
 
@@ -27,6 +28,7 @@ def unique_object(pairs):
 
 
 def validate_rules(value):
+    """Validate that `value` is a JSON list of rule dicts with non-empty DG triple strings."""
     if not isinstance(value, list):
         raise StageError("parse_error", "Expected a rule array, not an error object or scalar")
     for index, rule in enumerate(value):
@@ -36,7 +38,12 @@ def validate_rules(value):
 
 
 def parse_rule_array(text):
-    """Decode one top-level value; never search inside malformed JSON or errors."""
+    """Decode one top-level JSON array without salvaging inner arrays from errors.
+
+    Handles an optional single markdown code fence or prose prefix, rejects
+    duplicate JSON keys (via `unique_object`), and rejects responses containing
+    multiple top-level JSON values.
+    """
     text = text.strip()
     fences = [] if text.startswith(("[", "{")) else list(re.finditer(r"```(?:json)?\s*\n?(.*?)```", text, re.DOTALL))
     if fences:
@@ -63,11 +70,18 @@ def parse_rule_array(text):
 
 
 def parse_rules(text):
+    """Parse a single top-level JSON rule array and enforce the 3-field DG schema."""
     return validate_rules(parse_rule_array(text))
 
 
 def observed_interaction(record, environment):
-    """Use executed actions and tool feedback, excluding diagnostic state."""
+    """Format executed actions and tool feedback, excluding diagnostic state.
+
+    Supports both `flexible` records (`record["trajectory"]`) and `official`
+    handler records (`record["inference_log"]`). Returns `(formatted_text,
+    feedback_count)` so callers can skip zero-observation episodes as
+    `no_evidence` rather than extracting ungrounded rules.
+    """
     if "trajectory" in record:
         trajectory = record["trajectory"]
         count = sum(len(s.get("responses", [])) for t in trajectory["turns"] for s in t["steps"])

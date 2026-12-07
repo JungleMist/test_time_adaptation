@@ -1,4 +1,15 @@
-"""Compare frozen raw rules, exact deduplication and frozen evidence filtering."""
+"""Controlled ablation isolating exact rule deduplication from semantic filtering.
+
+Evaluates three frozen rule pools side by side across all 200 BFCL tasks:
+  - `gtta_raw` (Arm B): frozen evidence-linked raw rules.
+  - `gtta_raw_exact_dedup`: exact canonical JSON deduplication per domain,
+    preserving first occurrence without rewriting or deleting unique rules.
+  - `gtta_evidence_filtered` (Arm C): frozen LLM-filtered rules (merge/rewrite/drop).
+
+Comparing `exact_dedup - B` against `C - exact_dedup` separates syntactic
+duplicate removal from semantic editing/deletion; tasks whose injected prompt
+is unchanged between B and `exact_dedup` also serve as a rerun-noise reference.
+"""
 import json
 from collections import Counter
 from itertools import zip_longest
@@ -12,17 +23,20 @@ from .upstream import task_dynamics
 
 
 def exact_dedup(groups):
+    """Remove exact-duplicate rule triples per domain while preserving first-seen order."""
     return {domain: list({canonical(rule): rule for rule in rules}.values())
             for domain, rules in groups.items()}
 
 
 def call_sequence(trajectory):
+    """Extract `(turn_1based, step_1based, calls)` tuples for executed tool steps."""
     return [(turn + 1, step["step"] + 1, step["calls"])
             for turn, record in enumerate(trajectory["turns"])
             for step in record["steps"] if step.get("calls")] if trajectory else []
 
 
 def first_call_difference(raw, filtered):
+    """Return the first `(turn, step, calls)` divergence between B and C trajectories, or None."""
     for b, c in zip_longest(call_sequence(raw), call_sequence(filtered)):
         if b != c:
             return {"B": b, "C": c}
@@ -42,12 +56,14 @@ class FilterAblationRun(FrozenRulesRun):
                 "deduplicated_rules_digest": digest(exact_dedup(read_json(self.raw)))}
 
     def evaluation_rules(self):
+        """Provide frozen raw, exact-deduped raw, and frozen filtered pools for the 3 arms."""
         raw = read_json(self.raw)
         return dict(zip(FILTER_ABLATION_CONDITIONS, (
             raw, exact_dedup(raw), read_json(self.source / "environment_dynamics.filtered.json")
         ), strict=True))
 
     def evaluation_order(self, entries):
+        """Rotate arm evaluation order by task index across the 3 filter-ablation conditions."""
         conditions = FILTER_ABLATION_CONDITIONS
         for index, entry in enumerate(entries):
             offset = index % len(conditions)
@@ -55,11 +71,13 @@ class FilterAblationRun(FrozenRulesRun):
                 yield index + 1, entry, condition
 
     def check(self):
+        """Audit which tasks have changed context under `exact_dedup` and inspect historical flips."""
         result = super().check()
         rules = self.evaluation_rules()
         artifact = {"rule_counts": {c: {d: len(r) for d, r in groups.items()}
                                     for c, groups in rules.items()}}
         raw, dedup, _ = rules.values()
+        # Only tasks whose `initial_config` selects a domain with removed duplicates see a different prompt.
         changed = {e["id"] for e in full_entries()
                    if task_dynamics(e["initial_config"], raw) != task_dynamics(e["initial_config"], dedup)}
         artifact["dedup_changed_task_ids"] = sorted(changed)
@@ -71,6 +89,7 @@ class FilterAblationRun(FrozenRulesRun):
         return result
 
     def historical_audit(self, changed):
+        """Catalog historical B-vs-C outcome flips, failure types, and first trajectory divergence."""
         conditions = (FILTER_ABLATION_CONDITIONS[0], FILTER_ABLATION_CONDITIONS[2])
         entries = {e["id"]: e for e in full_entries()}
         scores = [read_json(self.source / f"scores/model/{c}.json") for c in conditions]
@@ -95,6 +114,7 @@ class FilterAblationRun(FrozenRulesRun):
         return {"flips": flips}
 
     def report(self):
+        """Report paired deltas (`dedup-B`, `C-B`, `C-dedup`), failure modes, and arm costs."""
         result = super().report()
         result.pop("paper_reference_only")
         result["note"] = "Paired filter ablation on fixed BFCL tasks with frozen raw and filtered rules."

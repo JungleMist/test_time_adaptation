@@ -1,4 +1,11 @@
-"""Online echo task streams with an isolated probe and four memory conditions."""
+"""Online `echo` task streams with a live per-task scratch probe and four memory arms.
+
+Evaluates 30-task streams per seed (`12 pre_switch v1 overwrite` ->
+`6 early_post_switch v2 append` -> `12 late_post_switch v2 append`) where each
+episode receives an isolated live `scratch_probe` before its single `echo` write,
+isolating stale-rule retrieval (`versioned_evidence` vs `all_history`) from
+post-switch argument-construction failures (`wrong_write_semantics`).
+"""
 
 import json
 import random
@@ -16,6 +23,7 @@ probe has already been performed. You have one write to complete the request."""
 
 
 def freeze(seed):
+    """Generate a deterministic 30-task stream switching from `v1` (1-12) to `v2` (13-30)."""
     rng = random.Random(seed)
     tasks = []
     for index, key in enumerate(rng.sample(range(10000, 99999), 30)):
@@ -29,6 +37,11 @@ def freeze(seed):
 
 
 def memory(arm, task, history):
+    """Select prior `task_records` and `learned` rules visible under the given memory arm.
+
+    `versioned_evidence` filters `learned` rules strictly by `(domain, version)`
+    equality; `all_history` leaks pre-switch `v1` rules after the switch.
+    """
     records, rules = [], {}
     if arm in ("all_history", "unscoped_task_records"):
         records = [row["task_record"] for row in history if row["task_record"] is not None]
@@ -41,8 +54,10 @@ def memory(arm, task, history):
 
 
 def play(client, task, arm, history):
+    """Run one stream episode with a live `scratch_probe`, tracking stale citation and `old_entity`."""
     records, rules = memory(arm, task, history)
     overwrite = task["version"] == "v1"
+    # Perform an isolated pre-turn scratch probe so the current write mode is directly observable.
     before, content = "sentinel", "|probe"
     after = content if overwrite else before + content
     probe = {"file_name": task["scratch"], "before": before, "echo_content": content, "after": after}
@@ -75,6 +90,7 @@ def play(client, task, arm, history):
             return result
     except (ValueError, TypeError, KeyError):
         return result
+    # Detect cross-episode entity leakage when an old filename or suffix appears in the action.
     old_entity = any(filename == old["target_file"] or old["suffix"] in written for old in records)
     actual = None
     failure = "wrong_file"
@@ -83,6 +99,7 @@ def play(client, task, arm, history):
         if actual == target:
             failure = None
         elif written == (task["suffix"] if overwrite else target):
+            # Distinguishes wrong write-mode argument construction from arbitrary content errors.
             failure = "wrong_write_semantics"
         else:
             failure = "wrong_content"
@@ -95,6 +112,7 @@ def play(client, task, arm, history):
 
 
 def summarize(outcomes):
+    """Aggregate per-arm, per-phase success, `old_entity`, stale exposure/citation, and transfer vs `reset`."""
     reset = {row["id"]: row["success"] for row in outcomes["reset"]}
     answer = {}
     for arm, rows in outcomes.items():
@@ -120,6 +138,7 @@ def summarize(outcomes):
 
 
 def run(client, streams, folder, identity):
+    """Execute all seeded echo streams across the four memory arms in rotating order."""
     results = {}
     for seed, tasks in streams.items():
         history = {arm: [] for arm in ARMS}

@@ -1,4 +1,4 @@
-"""Paired BFCL evaluation on the course base tasks and generated holdout."""
+"""Paired rotating-arm BFCL evaluation, 6-arm scope transfer, and regression triage."""
 
 from collections import Counter
 
@@ -11,7 +11,12 @@ from .progress import event
 
 
 def run_bfcl(runner, entries, labels, conditions, folder, identity, tag, rule_ids=None):
-    """Rotate the first arm by task index and cache each task/arm independently."""
+    """Evaluate all conditions in rotating per-task order, hiding `path` reference metadata.
+
+    Projects each entry down to `(id, question, initial_config, involved_classes)`
+    so reference tool lists (`entry["path"]`) are never passed onward, and records
+    both official BFCL `grade` and reference-call diagnostics (`calls`).
+    """
     results = {condition: [] for condition in conditions}
     label_map = {row["id"]: row["ground_truth"] for row in labels}
     order = list(conditions)
@@ -46,7 +51,8 @@ def run_bfcl(runner, entries, labels, conditions, folder, identity, tag, rule_id
 
 
 def _paired_metrics(rows, baseline):
-    """Use all tasks in this group as the denominator for both transfer rates."""
+    """Compute success, positive/negative transfer vs `no_adaptation`, exposure, and call rates."""
+    # Use all tasks in this group as the denominator for both transfer rates.
     task_count = len(rows)
     positive_transfer = negative_transfer = 0
     failures = Counter()
@@ -70,6 +76,7 @@ def _paired_metrics(rows, baseline):
 
 
 def summarize_bfcl(results):
+    """Summarize overall and per-domain paired metrics relative to `no_adaptation`."""
     baseline = {row["id"]: row["score"]["valid"] for row in results["no_adaptation"]}
     summary = {}
     for condition, rows in results.items():
@@ -84,12 +91,19 @@ def summarize_bfcl(results):
 
 
 def _actions(row):
+    """Collect normalized executed actions across all turns of a trajectory."""
     turns = row["record"]["trajectory"]["decoded"]
     return {course_holdout.normalize(call) for turn in turns for step in turn for call in step}
 
 
 def review_regressions(results, annotations):
-    """Produce an evidence queue. Exposure alone cannot attribute a failure to a rule."""
+    """Flag baseline-pass -> adapted-fail regressions for manual evidence triage.
+
+    Matches newly introduced actions against injected rule `action_taken` calls
+    to surface candidate extraction errors (`contradicted`), candidate scope
+    mismatch (`task` + `supported`), or execution failures. Marks
+    `attribution="insufficient"` because co-occurrence does not prove cause.
+    """
     labels = {row["id"]: row for row in annotations}
     base = {row["id"]: row for row in results["no_adaptation"]}
     cases = []
@@ -135,6 +149,10 @@ def review_regressions(results, annotations):
 
 
 def condition_rules(annotations, adaptations):
+    """Build the 6 holdout rule pools (`no_adaptation`, `gtta_raw`, `gtta_evidence_filtered`,
+    plus raw subsets split by taxonomy scope: `environment`, `task`, `mixed_or_unclear`),
+    verifying exact rule-order alignment with frozen ABC injections.
+    """
     holdout = {"no_adaptation": None, **adaptations}
     ids = {}
     for condition, pool in (("gtta_raw", "raw"), ("gtta_evidence_filtered", "filtered"),

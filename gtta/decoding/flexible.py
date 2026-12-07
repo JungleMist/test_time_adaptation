@@ -1,4 +1,13 @@
-"""Conservative format recovery. Never evaluates expressions or executes calls."""
+"""Conservative flexible call decoder and pre-execution schema gate.
+
+Unlike upstream `decode_calls`, this decoder never calls `eval()`, never guesses
+intended arguments from malformed syntax, and never salvages inner blocks out
+of broken explicit `[...]` / `{...}` payloads. It strips at most one outer
+markdown code fence, extracts a unique `[...]` block from prose when enabled,
+supports both Python AST literal calls and JSON tool-call objects, normalizes
+bare JSON constants (`true`/`false`/`null`), and validates every call against
+documented parameter schemas before execution.
+"""
 import ast
 import json
 import re
@@ -8,10 +17,12 @@ from .validation import InvalidArguments, validate_calls
 
 
 class FormatError(ValueError):
+    """Raised on syntactic ambiguity, unclosed blocks, or non-literal arguments."""
     pass
 
 
 def _blocks(text):
+    """Extract top-level `[...]` call blocks while respecting string literals and escapes."""
     # Scan outer arrays only, respecting quoted strings and escapes inside them.
     blocks = []
     start = None
@@ -45,6 +56,7 @@ def _blocks(text):
 
 
 def _literal(node, transformations, normalize):
+    """Safely evaluate an AST argument node using `ast.literal_eval` only (no `eval`)."""
     if isinstance(node, ast.Name) and normalize and node.id in ('true', 'false', 'null'):
         transformations.append('json_constant')
         return {'true': True, 'false': False, 'null': None}[node.id]
@@ -62,6 +74,7 @@ def _literal(node, transformations, normalize):
 
 
 def _unique_object(pairs):
+    """Reject duplicate JSON object keys during JSON call parsing."""
     result = {}
     for key, value in pairs:
         if key in result:
@@ -71,6 +84,7 @@ def _unique_object(pairs):
 
 
 def _parse(text, changes, options):
+    """Parse either JSON tool-call objects or Python keyword-only AST call lists."""
     if options['accept_json_calls']:
         try:
             value = json.loads(text, object_pairs_hook=_unique_object)
@@ -91,6 +105,7 @@ def _parse(text, changes, options):
                     calls.append(Call(row['name'], args))
                 changes.append('json_calls')
                 return calls
+    # Fall back to Python call-list syntax: `[fn(k=v), ...]` or bare `fn(k=v)`.
     tree = ast.parse(text, mode='eval').body
     nodes = tree.elts if isinstance(tree, ast.List) else [tree]
     calls = []
@@ -107,6 +122,12 @@ def _parse(text, changes, options):
 
 
 def decode(text, documents, options):
+    """Decode and schema-validate one assistant step response without executing it.
+
+    Returns a `DecodeResult` classifying the response as `calls`,
+    `explicit_stop` (`###STOP` or `[]`), `text_only_end`, `empty_response`,
+    `format_error`, or `invalid_arguments`.
+    """
     text = text.strip()
     if not text:
         return DecodeResult('empty_response')
@@ -135,6 +156,7 @@ def decode(text, documents, options):
             elif text == '###STOP':
                 return DecodeResult('explicit_stop')
             elif not re.match(r'^\w+\s*\(', text):
+                # Distinguish plain-prose turn completion from a broken bare call like `pwd(`.
                 return DecodeResult('text_only_end')
             else:
                 raise

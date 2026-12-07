@@ -1,4 +1,11 @@
-"""Online memory ablation with a versioned, isolated echo simulator."""
+"""Online memory ablation on a non-stationary `echo` simulator (`v1` overwrite -> `v2` append).
+
+Tests whether version-scoped rule retrieval (`versioned_evidence`) prevents
+stale rule exposure across an unannounced API semantic shift compared against
+`reset` (no cross-task memory), `all_history` (unscoped memory), and
+`task_records_only` (per-task episodic records only), and separates retrieval
+failure from action-construction failure (`overwrite_style` vs `append_style`).
+"""
 
 import argparse
 from collections import Counter
@@ -16,6 +23,7 @@ from .pipeline import cache
 from .progress import run_logging
 
 PROTOCOL = "custom_echo_environment_switch_v1"
+# Four memory retrieval arms compared across the pre/early/late switch stream.
 ARMS = ("reset", "all_history", "versioned_evidence", "task_records_only")
 PHASES = ("pre_switch", "early_post_switch", "late_post_switch")
 DOMAIN = "filesystem"
@@ -29,6 +37,7 @@ content as a string of at most 96 characters. The filename is selected for you."
 
 
 def freeze_stream(config):
+    """Build a deterministic stream switching `echo` from `v1` overwrite to `v2` append."""
     sizes = [config[phase] for phase in PHASES]
     if any(type(size) is not int or size < 1 for size in sizes) or sum(sizes) > 40:
         raise ValueError("Each window must be nonempty and the stream must have at most 40 tasks")
@@ -52,6 +61,7 @@ def freeze_stream(config):
 
 
 def parse_action(raw, rules):
+    """Parse JSON `{content, used_rule_ids}` and reject uncited/unknown rule IDs."""
     try:
         action = json.loads(raw)
         content = action["content"]
@@ -69,7 +79,7 @@ def parse_action(raw, rules):
 
 
 def observe_write(before, content, after):
-    """Infer a rule only from a write on a nonempty file and observable readback."""
+    """Infer overwrite vs. append semantics only from a write on a nonempty file."""
     if before and after == content:
         return "overwrite"
     if before and after == before + content:
@@ -78,6 +88,11 @@ def observe_write(before, content, after):
 
 
 def retrieved_memory(arm, task, history):
+    """Retrieve arm-specific task records and dynamics rules from prior episodes.
+
+    `versioned_evidence` exposes rules only when `(domain, version)` matches the
+    active simulator version, preventing post-switch exposure to stale `v1` rules.
+    """
     records = []
     rules = {}
     for episode in history:
@@ -101,6 +116,7 @@ def retrieved_memory(arm, task, history):
 
 
 def play(client, arm, task, records, rules):
+    """Execute one echo task, hiding the version tag from the policy and diagnosing write failures."""
     stale_ids = {rule["id"] for rule in rules if rule["version"] != task["version"]}
     current = {
         "request": f"Set {task['file_name']} to exactly {task['target']!r}.",
@@ -126,6 +142,7 @@ def play(client, arm, task, records, rules):
     if action is None:
         return result
     before, target, content = task["initial"], task["target"], action["content"]
+    # Simulate v1 overwrite vs v2 append semantics and classify action-construction errors.
     after = content if task["version"] == "v1" else before + content
     success = after == target
     failure = None
@@ -145,11 +162,13 @@ def play(client, arm, task, records, rules):
 
 
 def rate(numerator, denominator):
+    """Return a `{count, denominator, rate}` dict, setting `rate=None` when denominator is 0."""
     return {"count": numerator, "denominator": denominator,
             "rate": numerator / denominator if denominator else None}
 
 
 def summarize(results):
+    """Summarize per-arm, per-phase success, stale-rule exposure/citation, and transfer vs `reset`."""
     reset = {row["task_id"]: row["success"] for row in results["reset"]}
     summary = {}
     for arm in ARMS:
@@ -218,6 +237,7 @@ def prepare(config_path, run_dir):
 
 
 def run(config, tasks, identity, run_dir):
+    """Run all four memory arms across the stream, rotating arm order by task position."""
     client = Client(config["llm"], run_dir / "requests.jsonl")
     results = {arm: [] for arm in ARMS}
     for idx, task in enumerate(tasks):
