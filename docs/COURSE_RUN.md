@@ -10,7 +10,7 @@
 python3.13 -m venv .venv-paper
 .venv-paper/bin/python -m pip install -r requirements-paper.lock.txt
 .venv-paper/bin/python scripts/bootstrap.py
-bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qwen35_9b_v3
+bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qwen35_9b
 ```
 
 默认访问 `http://127.0.0.1:8001/v1` 的 `qwen3.5-9b`。若服务地址、模型别名或客户端解释器不同，可设置 `GTTA_COURSE_BASE_URL`、`GTTA_COURSE_MODEL`、`GTTA_PYTHON`。推理服务须支持 Chat Completions、`/v1/models` 和关闭 Qwen thinking 的模板参数。API 若需认证，设置环境变量 `GTTA_COURSE_API_KEY`。服务元数据中只填运行参数。
@@ -19,7 +19,7 @@ bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qw
 
 ```bash
 bash scripts/run_qwen35_9b_course.sh check --smoke --run-dir outputs/course_smoke
-bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v3
+bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b
 ```
 
 正式运行开始前，脚本校验上游固定版本、依赖、数据、48 条参考轨迹和服务别名。`--smoke` 单独运行一道合成任务并保存请求日志。请求和服务返回的 token 继续计入汇总。
@@ -50,11 +50,11 @@ bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v3
 
 课程配置中的 `policy_max_tokens` 默认为 512，统一用于 BFCL base 和留出集所有策略臂的单步生成和格式纠错。服务返回 `finish_reason=length` 时，该题以 `pipeline:generation_limit` 计为失败并保留在分母中，评测继续运行后续题目。请求账本保留截断响应、结束原因和服务返回的 token 用量。探索、规则提取、规则过滤和规则分类使用其各自的生成设置。连续任务流继续使用 384 token 上限。
 
-本变更写入实验指纹。旧版 v1、v2 的缓存仅供审计，使用新目录开始正式运行。课程入口自动启用指纹校验。比较结果时应注明生成上限，因为合法但较长的调用也可能触顶。
+本变更写入实验指纹，调整运行设置后需使用新目录开始正式运行。课程入口自动启用指纹校验。比较结果时应注明生成上限，因为合法但较长的调用也可能触顶。
 
 ```bash
-bash scripts/run_qwen35_9b_course.sh status --run-dir outputs/course_qwen35_9b_v3
-bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v3
+bash scripts/run_qwen35_9b_course.sh status --run-dir outputs/course_qwen35_9b
+bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b
 ```
 
 ## 实验口径和产物

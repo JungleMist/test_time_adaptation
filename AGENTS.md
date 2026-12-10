@@ -30,7 +30,7 @@ python3 scripts/bootstrap.py               # required once; fetches third_party/
 python3 -m unittest discover -s tests -v   # all tests (unittest, NOT pytest)
 python3 -m gtta offline-check --config configs/deepseek.json --run-dir outputs/offline_check  # env validation, no LLM calls
 .venv-paper/bin/python -m gtta.paper prepare   # paper entry (also ABC/recovery/filter-ablation via --config); then run/evaluate with --policy
-bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1   # Qwen course suite; check/status/export subcommands, --smoke
+bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b   # Qwen course suite; check/status/export subcommands, --smoke
 .venv-paper/bin/python -m gtta.environment_switch prepare --config configs/qwen35_9b_environment_switch.json --run-dir outputs/<dir> --verify-fingerprints
 ```
 
@@ -47,7 +47,7 @@ bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v1  
 5. **Protocol constants matter.** Official step boundary is `count > 20` (up to 21 actions per turn); only the exploration loop treats `###STOP` as a stop marker; evaluation temperature is 0 in the paper protocol; config `extra_body` may not override controlled generation settings (validation rejects it).
 6. **Decoder semantics differ.** `flexible` decoding does not run the official handler loop; `official` decoding calls the pinned handler methods directly. Robust-decoding experiments need their own historical config and output directory.
 7. **Frozen-rule lineage.** `repeat_recovery` and `filter_ablation` runs pin a completed source ABC run: identity digest, policies, decoding, evaluation IDs and rule-artifact SHA-256s via `evaluation.freeze.json` — any mismatch aborts before the first model call. Changing rules or frozen inputs requires a new run directory.
-8. **Course suite specifics.** `gtta.course` always verifies fingerprints (old v1/v2 caches are audit-only; new settings need a new directory) and enforces `policy_max_tokens=512` on BFCL arms: `finish_reason=length` records a `pipeline:generation_limit` failure that stays in the denominator — state the cap when comparing results.
+8. **Course suite specifics.** `gtta.course` always verifies fingerprints (new settings require a new run directory) and enforces `policy_max_tokens=512` on BFCL arms: `finish_reason=length` records a `pipeline:generation_limit` failure that stays in the denominator — state the cap when comparing results.
 
 ## Docs to read before changing sensitive areas
 

@@ -24,11 +24,11 @@ Comparing `A: no_adaptation`, `B: gtta_raw` (evidence-linked raw rules), and `C:
 | **Historical Batched A/B/C** *(unbounded `max_tokens`; 2 req errors in C)* | `no_adaptation` | 43 (21.5%) | 17 | 26 | 351 / 2,578 (13.6%) | 17,386,577 |
 | | `gtta_raw` | **64 (32.0%)** | **26** | **38** | 344 / 2,777 (12.4%) | 25,343,649 |
 | | `gtta_evidence_filtered` | 54 (27.0%) | 23 | 31 | **212 / 2,544 (8.3%)** | 20,289,769 (-19.9% vs B) |
-| **Verified Course v3** *(`verify_fingerprints=True`, `policy_max_tokens=512`; 2 gen-limit fails in C)* | `no_adaptation` | 47 (23.5%) | 18 | 29 | 343 / 2,466 (13.9%) | 16,496,063 |
+| **Verified Course** *(`verify_fingerprints=True`, `policy_max_tokens=512`; 2 gen-limit fails in C)* | `no_adaptation` | 47 (23.5%) | 18 | 29 | 343 / 2,466 (13.9%) | 16,496,063 |
 | | `gtta_raw` | **59 (29.5%)** | **25** | **34** | 341 / 2,857 (11.9%) | 25,932,665 |
 | | `gtta_evidence_filtered` | 49 (24.5%) | 22 | 27 | **272 / 2,577 (10.6%)** | 20,373,222 (-21.4% vs B) |
 
-- **Raw rules vs. filtering:** `gtta_raw` consistently outperforms both `no_adaptation` (+10.5 pp Historical, +6.0 pp Course v3) and `gtta_evidence_filtered`, which loses 10 passes relative to raw rules in both rounds (-5.0 pp) despite cutting evaluation prompt tokens by 19.9%–21.4% and lowering visible tool-error rates.
+- **Raw rules vs. filtering:** `gtta_raw` consistently outperforms both `no_adaptation` (+10.5 pp Historical, +6.0 pp Course) and `gtta_evidence_filtered`, which loses 10 passes relative to raw rules in both rounds (-5.0 pp) despite cutting evaluation prompt tokens by 19.9%–21.4% and lowering visible tool-error rates.
 
 ### 2. Controlled Frozen-Rule Ablations (200 Tasks, Frozen Historical B/C)
 
@@ -42,7 +42,7 @@ Comparing `A: no_adaptation`, `B: gtta_raw` (evidence-linked raw rules), and `C:
 
 ### 3. Six-Arm Compositional Holdout (48 Frozen Tasks, Seed `91048`)
 
-Constructed across 3 unseen multi-turn compositions × 8 tasks in `GorillaFileSystem` (24) and `VehicleControlAPI` (24) with zero ID/prompt/state/signature overlap against BFCL `multi_turn_base`, evaluated under `policy_max_tokens=512` using Course v3's 3×3 scope/support annotations:
+Constructed across 3 unseen multi-turn compositions × 8 tasks in `GorillaFileSystem` (24) and `VehicleControlAPI` (24) with zero ID/prompt/state/signature overlap against BFCL `multi_turn_base`, evaluated under `policy_max_tokens=512` using Course's 3×3 scope/support annotations:
 
 | Condition | Pass / 48 | File / 24 | Vehicle / 24 | Gains / Losses vs Baseline | Exposed / 48 | Tool Errors / Calls |
 |---|---:|---:|---:|---:|---:|---:|
@@ -69,12 +69,12 @@ Across three frozen 30-task `echo` streams (seeds `40511`, `40512`, `40513`; 360
 
 - Version-scoped retrieval completely eliminates stale rule exposure (`54/54` → `0/54`), yet post-switch failures persist across all arms because the agent continues passing the full target string instead of the suffix delta to the `v2` append API (action-construction failure rather than retrieval failure).
 
-### 5. End-to-End Course v3 Resource Ledger & Claim Boundaries
+### 5. End-to-End Course Resource Ledger & Claim Boundaries
 
-- **Course v3 Ledger (`outputs/course_qwen35_9b_v3`):** `12,812` successful requests, `83,517,992` prompt tokens, `419,949` completion tokens, `478` format repairs, and `11,144.0 s` client request latency across all 5 stages (`dollar_cost` and `gpu_hours` remain `null`).
+- **Course Ledger (`outputs/course_qwen35_9b`):** `12,812` successful requests, `83,517,992` prompt tokens, `419,949` completion tokens, `478` format repairs, and `11,144.0 s` client request latency across all 5 stages (`dollar_cost` and `gpu_hours` remain `null`).
 - **Claim boundaries:**
   - Substitute-model runs (`Qwen3.5-9B`, `deepseek-flash`) are **not** comparable to published paper-original scores (`GPT-4.1` 55.5% → 64.0%, `Qwen2.5-14B-Instruct` 18.5% → 22.0%).
-  - Course v3 enforces `policy_max_tokens=512` on BFCL arms (`pipeline:generation_limit` failures remain in the denominator) and logs `pipeline_degraded=true` solely because 4/80 upstream exploration goals yielded no tool feedback (0 extraction/filtering failures).
+  - Course enforces `policy_max_tokens=512` on BFCL arms (`pipeline:generation_limit` failures remain in the denominator) and logs `pipeline_degraded=true` solely because 4/80 upstream exploration goals yielded no tool feedback (0 extraction/filtering failures).
   - All evaluations use fixed task sets (200 BFCLv3 `multi_turn_base`, 48 holdout tasks, 3 synthetic `echo` streams) rather than statistical significance tests; 3×3 taxonomy labels are provisional model judgments; unavailable cost/GPU metrics remain `null`.
 
 ## Repository Structure
@@ -133,17 +133,17 @@ The wrapper [`scripts/run_qwen35_9b_course.sh`](scripts/run_qwen35_9b_course.sh)
 
 ```bash
 # Offline preflight check (upstream pin, dependencies, data, 48 holdout trajectories)
-bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qwen35_9b_v3
+bash scripts/run_qwen35_9b_course.sh check --offline --run-dir outputs/course_qwen35_9b
 
 # Single-task live smoke check against the running model server
 bash scripts/run_qwen35_9b_course.sh check --smoke --run-dir outputs/course_smoke
 
 # Run or resume all 5 stages (adaptation -> bfcl_base -> taxonomy -> bfcl_holdout -> streams)
-bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b_v3
+bash scripts/run_qwen35_9b_course.sh run --run-dir outputs/course_qwen35_9b
 
 # Inspect stage progress or export final summary tables
-bash scripts/run_qwen35_9b_course.sh status --run-dir outputs/course_qwen35_9b_v3
-bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b_v3
+bash scripts/run_qwen35_9b_course.sh status --run-dir outputs/course_qwen35_9b
+bash scripts/run_qwen35_9b_course.sh export --run-dir outputs/course_qwen35_9b
 ```
 
 Optional environment overrides: `GTTA_COURSE_BASE_URL`, `GTTA_COURSE_MODEL`, `GTTA_COURSE_API_KEY`, `GTTA_PYTHON`, and `GTTA_COURSE_SERVICE_METADATA` (or `--service-metadata /path/to/service.json`). See [docs/COURSE_RUN.md](docs/COURSE_RUN.md) for server setup and artifact traceability.
