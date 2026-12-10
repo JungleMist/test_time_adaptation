@@ -65,45 +65,20 @@ Reproducing and Auditing Nonparametric Dynamics Grounding on BFCLv3}
 \maketitle
 
 \begin{abstract}
-Tool-using language agents can adapt at deployment time by turning environment feedback into explicit memory, yet raw interaction logs mix reusable API dynamics with episode-specific state and faulty extractions. We reproduce and audit the nonparametric \emph{Dynamics Grounding} (DG) pipeline of Grounded Test-Time Adaptation (GTTA) pinned to commit \code{24ba3040} on BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base}, holding model weights fixed under a single-model substitute protocol (\code{Qwen3.5-9B}, thinking disabled). Across 200 BFCLv3 development tasks, a fingerprint-verified course run passes 47 tasks without adaptation (23.5\%), 59 with raw evidence-linked rules (29.5\%), and 49 with evidence-filtered rules (24.5\%), replicating the ordering of our historical paired run (43, 64, and 54 passes). Filtering cuts evaluation prompt tokens by 19.9\%--21.4\% and lowers visible tool errors (from 341 to 272 in the verified run), but loses 10 passes relative to raw rules in both rounds. Controlled ablations explain why: exact duplicate removal accounts for none of the loss (64 vs.\ 62 passes), whereas semantic merging, rewriting, and deletion alter downstream call trajectories. Conversely, a single in-turn reminder issued after three consecutive identical tool calls and responses is the only intervention that improves both accuracy and efficiency, adding 11 net passes (60 to 71; $+12/-1$) while cutting step-limit failures from 59 to 33 and evaluation prompt tokens by 8.3\%. On 48 frozen compositional holdout tasks, the three arms pass 9, 11, and 9 tasks, concealing complete task turnover ($+11/-9$ under raw rules) and pure negative transfer from task-only rules in VehicleControlAPI (4/24 to 0/24). Across three 30-task streams where an \code{echo} operation switches from overwrite to append, every memory arm passes 36/36 pre-switch tasks and 0/54 post-switch tasks: version-scoped retrieval eliminates stale rule exposure (54/54 to 0/54), yet the agent still constructs full-target overwrite arguments even when citing fresh append evidence.
+We reproduce nonparametric Dynamics Grounding (DG) on BFCLv3 with a fixed Qwen3.5-9B policy. On 200 development tasks, no adaptation, raw evidence-linked rules, and filtered rules pass 47, 59, and 49 tasks in the verified Course run. Filtering saves 21.4\% of evaluation prompt tokens relative to raw rules but loses 10 passes. On a 48-task compositional holdout, raw rules replace all nine baseline successes with 11 different successes, and task-only rules eliminate four passes in the vehicle domain. In synthetic streams, version-scoped retrieval prevents stale-rule exposure after an API change, yet all four policies fail every post-switch task. A separate repeated-call recovery reminder raises passes from 60 to 71 and cuts prompt tokens by 8.3\%. These experiments separate extraction errors, scope failures, and action-construction failures.
 \end{abstract}
 
-\section{Introduction}
+\section{Introduction and Related Work}
 \label{sec:intro}
+Interactive agents observe both reusable tool dynamics and state that expires with the task. Reusing either a wrongly extracted rule or an accurate observation outside its scope can hurt later decisions. We ask what a fixed-weight agent learns from tool feedback, which memories transfer to new compositions, and whether scoped retrieval helps when an API changes.
 
-Deploying LLM agents in interactive tool environments reveals discrepancies between static tool documentation and live execution semantics. Tool errors and state transitions can expose reusable API preconditions (e.g., authentication requirements) or side effects (e.g., overwriting vs.\ appending to an existing file), while traces simultaneously accumulate transient episode state---filenames, stock quotes, or order IDs---that expires when the episode ends. Without scope and provenance preservation, adaptation pipelines can promote transient or misread observations into persistent memory.
+Grounded Test-Time Adaptation \cite{chen2025gtta,r2llab2025gttacode} combines syntactic alignment and dynamics grounding. We reproduce its nonparametric DG component, which explores tools, extracts and filters rule triples, and injects them at evaluation. BFCLv3 \cite{patil2025bfcl} checks final state and execution responses, so fewer tool errors can coexist with fewer passes. Evo-Memory \cite{wei2025evomemory} studies self-evolving memory across task streams, and MemoPilot \cite{cai2026memopilot} learns update policies. Our experiments keep model weights fixed and vary memory construction, retrieval, and execution control.
 
-Evaluating test-time adaptation therefore requires separating three distinct failure mechanisms conflated by aggregate pass rates:
-\begin{enumerate}
-  \item \textbf{Incorrect knowledge extraction:} A candidate rule misstates or overgeneralizes its own exploration trace before entering downstream tasks.
-  \item \textbf{Inappropriate knowledge transfer (scope mismatch):} A locally supported observation is injected into unrelated tasks or across an API semantic shift where its scope no longer holds.
-  \item \textbf{Execution and action-construction failure:} Even with accurate, properly scoped rules, the agent can stall in repeated-call loops or fail to invert observed state transitions when building arguments.
-\end{enumerate}
-
-We reproduce the nonparametric \emph{Dynamics Grounding} (DG) baseline from Grounded Test-Time Adaptation (GTTA) \cite{chen2025gtta,r2llab2025gttacode} on BFCLv3 \cite{patil2025bfcl} inside a resumable, provenance-tracked harness (\code{gtta/\cbk{}}) and address four research questions:
-\begin{itemize}
-  \item \textbf{RQ1 (Reproduction \& Protocol Sensitivity):} What failure modes arise when reproducing nonparametric DG with single-model substitutes (\code{Qwen3.5-9B}, \code{deepseek-flash}) rather than \code{GPT-4.1}/\code{GPT-4o}/\code{o3}?
-  \item \textbf{RQ2 (Knowledge Structure \& Filtering):} Can rules be separated into environment-, task-, and mixed-scope pools, and does evidence filtering improve accuracy or trade accuracy for token savings?
-  \item \textbf{RQ3 (Compositional \& Non-Stationary Transfer):} How do scope-separated frozen rules transfer to unseen multi-turn compositions, and can version-scoped memory survive an API semantic shift?
-  \item \textbf{RQ4 (Efficiency \& Execution Control):} How do prompt pruning and lightweight loop-recovery controls compare on the quality--cost frontier?
-\end{itemize}
-
-\paragraph{Contributions.}
-We contribute: (1) a fingerprint-verified reproduction harness over the pinned official implementation (\S\ref{sec:method}); (2) evidence-linked extraction, action-sorted recursive batch filtering, and a 3$\times$3 scope/support taxonomy (\S\ref{sec:repro_abc}); (3) controlled ablations isolating exact deduplication, evaluating 6-arm transfer on 48 compositional holdout tasks, and demonstrating Pareto-improving repeated-call loop recovery (\S\ref{sec:ablations}); (4) multi-seed overwrite-to-append stream evaluations separating stale retrieval from action construction (\S\ref{sec:streams}); and (5) a complete 12,812-request, 83.52M-prompt-token cost analysis (\S\ref{sec:efficiency}).
-
-\section{Related Work and Positioning}
-\label{sec:related}
-
-\paragraph{Grounded Test-Time Adaptation (GTTA).}
-Chen et al.~\cite{chen2025gtta} combine syntactic alignment with \emph{dynamics grounding} (DG). Nonparametric DG synthesizes exploration goals from API docs, explores live simulators without answers, extracts \code{(initial\_\cbk{}state, action\_\cbk{}taken, environmental\_\cbk{}dynamics)} triples, filters them per domain, and injects them into evaluation prompts with weights frozen. We isolate this nonparametric DG path (omitting Syntactic Alignment and SAGM, with no vLLM or weight modifications) so memory content and token footprint remain controlled variables.
-
-\paragraph{Stateful tool-use benchmarks and agent memory.}
-BFCLv3 \cite{patil2025bfcl} grades multi-turn tool use via \code{multi\_\cbk{}turn\_\cbk{}checker} on both \emph{final instance state} and \emph{execution-response containment}, which diverges sharply from operational \code{api\_\cbk{}error} rates. In continual memory, Evo-Memory \cite{wei2025evomemory} benchmarks self-evolving memory across task streams and MemoPilot \cite{cai2026memopilot} trains memory-update policies via RL. Complementary to learned update policies, we hold weights fixed, cryptographically freeze evidence-linked rule pools, and ablate deduplication, filtering, loop recovery, and version-scoped retrieval under distribution shift.
-
-\section{System Architecture and Scope-Aware Adaptation}
+\clearpage
+\section{Reproduction and Scope-Aware Adaptation}
 \label{sec:method}
 
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
 \noindent\resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[
@@ -157,121 +132,24 @@ BFCLv3 \cite{patil2025bfcl} grades multi-turn tool use via \code{multi\_\cbk{}tu
 \label{fig:architecture}
 \end{figure}
 
-Figure~\ref{fig:architecture} illustrates our reproduction and evaluation pipeline. Below we distinguish components reused directly from upstream \cite{r2llab2025gttacode} from local engineering added for provenance, failure isolation, and controlled experimentation.
+We reuse the official simulators, 80 exploration goals, 200 \code{multi\_\cbk{}turn\_\cbk{}base} tasks, prompts, and checker at commit \code{24ba3040}. Our adapter isolates episode state and injects rules only for active domains. The main runs use Qwen3.5-9B with thinking disabled, temperature 0, rotated arm order, and a flexible decoder with one format repair. Both main runs verify fingerprints. Historical Batched imports adaptation caches and leaves the generation length unbounded. Verified Course recomputes adaptation and caps each BFCL policy generation at 512 tokens. Truncation failures stay in the denominator. Appendix~\ref{app:impl} gives the decoder and serving settings.
 
-\subsection{Reused Upstream Components vs.\ Local Engineering}
-\label{sec:reuse_vs_local}
+\paragraph{Build and scope the memory.}
+Executable exploration prompts elicit concrete tool feedback. Extraction produces state--action--outcome triples and requires each candidate to quote a recorded call. Filtering partitions batches into keeps, merges, and drops. Evidence remains in sidecar files, leaving only rules in evaluation prompts. A model labels each rule by scope (environment, task, or mixed/unclear) and evidence support (supported, contradicted, or insufficient). Appendix~\ref{app:prompts} contains the exact prompts.
 
-We reuse the pinned upstream implementation without in-place modification for all eight API simulators, the 80 released exploration goals, all 200 \code{multi\_\cbk{}turn\_\cbk{}base} tasks (65 single-domain, 135 multi-domain), prompt templates, and the official checker. Locally, we add per-episode namespace and RNG isolation to prevent cross-episode state leakage, restrict rule injection to each task's active domains (shrinking a representative multi-domain prompt by 41\%, from 31.6 to 18.6\,KB), fall back cleanly on empty rule sets, and enforce fingerprinted ledger repair and SHA-256 episode caching (Appendix~\ref{app:impl_reuse}).
+\paragraph{Control when knowledge is reused.}
+A verified overwrite can be generalized to an environment rule while retaining its precondition and the API domain. A returned order ID belongs in the episode context. An observation from writing to an empty file cannot distinguish append from overwrite and needs more evidence before reuse (Table~\ref{tab:rubric}). On the holdout, we inject one frozen scope-specific pool at a time to measure the cost of reuse, including a task-only arm as a negative-transfer probe. In the streams, the versioned arm matches rules on both domain and API version. It can use fresh evidence from the current scratch probe while excluding rules recorded before the switch.
 
-\subsection{Decoding Semantics and Execution Loop Control}
-\label{sec:decoding}
-
-Our execution loop separates two decoders under the official 21-step-per-turn budget: an \emph{official} mode that replays upstream parsing and terminates on decode failures, and a \emph{flexible} mode that validates parsed calls against tool documentation before execution, allows at most one format-repair turn per step, and caps policy generations at 512 tokens in Course without leaking future user turns (Table~\ref{tab:decoders}, Appendix~\ref{app:impl_decoding}).
-
-\subsection{Evidence-Linked Extraction, Recursive Filtering, and Scope Mechanisms}
-\label{sec:mechanisms}
-
-Four mechanisms govern memory construction, classification, and execution control (details in Appendix~\ref{app:impl_mech}; exact prompts in Appendix~\ref{app:prompts}):
-\begin{enumerate}
-  \item \textbf{Executable exploration \& indexed observations:} Exploration prompts permit concrete test values for free-form arguments, restrict IDs and credentials to scenario or tool feedback, issue one reminder on zero-feedback text responses, and index every call by task, turn, step, and call position.
-  \item \textbf{Validated extraction \& recursive batch filtering:} Every extracted rule must cite a known call index with an exact feedback quote; filtering sorts domain candidates by function name into 6-item batches and partitions each batch into keep, merge, or drop decisions with one repair and binary-split fallback, storing provenance in sidecar files.
-  \item \textbf{3$\times$3 Taxonomy:} An annotation pass classifies each raw and filtered rule by scope (environment, task, or mixed/unclear) and evidence support (supported, contradicted, or insufficient) over 4-rule batches using cited and neighboring observations.
-  \item \textbf{Loop recovery \& version-scoped streams:} A once-per-turn recovery reminder triggers after three consecutive identical call lists and nonempty responses; synthetic \code{echo} streams shifting from overwrite to append compare reset, all-history, domain-and-version-matched, and task-record-only memory arms.
-\end{enumerate}
-
-
-\section{Baseline Reproduction, Knowledge Taxonomy, and Frozen-Rule Transfer}
+\section{Baseline Reproduction and Rule Quality}
 \label{sec:repro_abc}
 
-\subsection{Substitute-Model Baselines and Degradation Audit}
-\label{sec:baselines}
+Two early degraded substitute runs exposed protocol sensitivity. Qwen3.5-9B went from 88 to 95 passes out of 200, but 47/80 exploration goals yielded no feedback and filtering failed in four of eight domains. DeepSeek-Flash went from 111 to 98 passes despite completing filtering in all eight domains. The published results use a different model stack and serve as reference points (Appendix~\ref{app:impl_baselines}, Table~\ref{tab:baselines}).
 
-\begin{table}[t]
+\begin{table}[!htbp]
   \centering
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
-  \caption{Published GTTA reference scores \cite{chen2025gtta} and early single-model substitute runs on all 200 BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base} tasks. Substitute runs logged \code{pipeline\_\cbk{}degraded=true} and \code{verify\_\cbk{}fingerprints=False} and are not directly comparable to the paper's multi-model stack.}
-  \label{tab:baselines}
-  \begin{tabularx}{\textwidth}{@{}p{39mm} Y r r r c@{}}
-    \toprule
-    Source & Evaluation Model & No Adaptation & Filtered DG & $\Delta$ (pp) & Gains / Losses \\
-    \midrule
-    Paper v1, Table 2 \cite{chen2025gtta} & GPT-4.1 & 55.5\% & 64.0\% & $+8.5$ & --- \\
-    Paper v1, Table 2 \cite{chen2025gtta} & Qwen2.5-14B-Instruct & 18.5\% & 22.0\% & $+3.5$ & --- \\
-    \midrule
-    Substitute (\code{vllm\_\cbk{}1102}) & Qwen3.5-9B & 88 / 200 (44.0\%) & 95 / 200 (47.5\%) & $+3.5$ & 18 / 11 \\
-    Substitute (\code{deepseek\_\cbk{}repro}) & \code{deepseek-flash} & 111 / 200 (55.5\%) & 98 / 200 (49.0\%) & $-6.5$ & 16 / 29 \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
-
-Table~\ref{tab:baselines} contrasts published multi-model reference scores (GPT-4.1, GPT-4o, and o3, whose exact snapshots and serving trees are unrecoverable) with our early single-model substitute runs, both degraded and unverified by fingerprint: Qwen3.5-9B produced zero feedback on 47/80 exploration goals and failed filtering in 4/8 domains (with 26/45 surviving rules from a single domain), whereas DeepSeek-Flash yielded feedback on 51/80 goals and completed all 8 domains yet regressed by $-6.5\pp$ (+16/$-29$; audit details in Appendix~\ref{app:impl_baselines}). These degraded runs established that adaptation cannot supply reliable knowledge without executable exploration and validated extraction and filtering.
-
-\subsection{Knowledge Taxonomy and Trace-Level Extraction Failures}
-\label{sec:taxonomy}
-
-\begin{table}[t]
-  \centering
-  \small
-  \setlength{\tabcolsep}{3.5pt}
-  \caption{Knowledge scope rubric distinguishing reusable environment dynamics from transient episode observations and ambiguous candidates.}
-  \label{tab:rubric}
-  \begin{tabularx}{\textwidth}{@{}p{26mm} Y Y@{}}
-    \toprule
-    Knowledge Type & Observable Evidence and Concrete Examples & Retention and Injection Policy \\
-    \midrule
-    \textbf{Environment-level} & Reading the same file before and after a write shows \code{echo} with a filename overwrites existing content; error feedback reveals an auth prerequisite. & Retain API domain, precondition, and observable outcome; generalize incidental names while preserving scope conditions. \\
-    \textbf{Task-level} & Specific text returned by \code{cat}, current working directory, stock quote price, or a newly created \code{order\_\cbk{}id} from a query. & Keep inside current episode conversation context only; discard when the task ends. \\
-    \textbf{Mixed or uncertain} & Candidate claims \code{echo} appends to an existing file, or writes to an empty file where appending and overwriting are indistinguishable. & Re-read the same target object or defer reuse; if stripping instance values, recheck that evidence still supports the generalized claim. \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
-
-Table~\ref{tab:rubric} defines our three-way knowledge rubric, and Table~\ref{tab:annotations} reports the model-judged 3$\times$3 annotations across both the Historical A/B/C rule pool (224 raw $\to$ 93 filtered) and the Fresh Course pool (216 raw $\to$ 90 filtered). Although the model labels over 90\% of raw candidates as environment-level and supported, inspecting individual traces reveals two sharp failure classes that aggregate rule counts miss:
-
-\begin{table}[t]
-  \centering
-  \small
-  \setlength{\tabcolsep}{3.5pt}
-  \caption{Model-annotated knowledge type and evidence-support counts across Historical and Fresh Course pools (provisional model judgments; pool totals, not 1-to-1 transitions; provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}).}
-  \label{tab:annotations}
-  \begin{tabularx}{\textwidth}{@{}Y r rrr rrr r@{}}
-    \toprule
-    & & \multicolumn{3}{c}{Knowledge Type} & \multicolumn{3}{c}{Evidence Support} & \\
-    \cmidrule(lr){3-5}\cmidrule(lr){6-8}
-    Rule Pool & Total & Env. & Task & Mixed & Supported & Contradicted & Insufficient & Unresolved \\
-    \midrule
-    Historical raw & 224 & 212 & 12 & 0 & 213 & 5 & 6 & 0 \\
-    Historical filtered & 93 & 83 & 7 & 3 & 84 & 3 & 6 & 3 \\
-    Fresh Course raw & 216 & 204 & 11 & 1 & 199 & 9 & 8 & 1 \\
-    Fresh Course filtered & 90 & 78 & 9 & 3 & 77 & 7 & 6 & 2 \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
-
-\paragraph{Case 1: Contradicted extraction and missing-branch deletion (file system).}
-In one file-system trace, the agent read an existing file, overwrote it via \code{echo}, and read back only the new line; yet the raw candidate claimed \code{echo} appends new content despite the vanished greeting, which batch merging later repaired into a conditioned overwrite rule. In another trace, the agent ran terminal \code{echo} followed by file-creating \code{echo} verified by search: raw extraction conflated both branches as failing to create a file, and filtering dropped the error without retaining file creation (Appendix~\ref{app:traces}, items 1--2).
-
-\paragraph{Case 2: Task-value leakage surviving filtering (trading).}
-While filtering merged stock-quote lookups into a generalized schema rule, it retained an order-placement candidate verbatim with its exploration symbol, price, amount, and returned order ID, leaking episode constants into domain memory (Appendix~\ref{app:traces}, item 3).
-
-\subsection{Experimental Run Lines: Historical Batched vs.\ Verified Course}
-\label{sec:runlines}
-
-Results come from two run lines: a \emph{historical batched} line (the original A/B/C run, two ablations that freeze its rules, and one standalone \code{echo} stream) and a \emph{verified Course} line that recomputes adaptation and runs all five stages in a single fingerprint-locked directory with a 512-token BFCL cap. Both ran under fingerprint verification, but Historical batched imported its exploration and extraction caches from an earlier run without a token cap or pinned serving metadata; agreement between them indicates reproducibility on the same fixed 200 tasks rather than independent replication or statistical significance. Table~\ref{tab:runs} maps every run to its entry code, configuration, outputs, and reported tables (details in Appendix~\ref{app:impl_runs}).
-
-\subsection{Paired Three-Condition Evaluation (A/B/C) on BFCLv3}
-\label{sec:abc_results}
-
-\paragraph{Paired A/B/C setup.}
-With executable exploration prompts and validated extraction enabled, 76/80 explorations produced feedback (719 calls) in both Historical Batched A/B/C and Verified Course (\S\ref{sec:runlines}). Both evaluated Qwen3.5-9B with thinking disabled, temperature 0, and rotating arm order across all 200 tasks; filtering completed in all 8 domains (224$\to$93 and 216$\to$90 rules), and Course remained marked degraded solely for the 4/80 zero-feedback explorations (serving settings in Appendix~\ref{app:impl_runs}).
-
-\begin{table}[t]
-  \centering
-  \footnotesize
-  \setlength{\tabcolsep}{3.5pt}
-  \caption{Paired A/B/C evaluation on 200 BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base} tasks (Qwen3.5-9B, temp 0; provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}). Historical used imported adaptation with unbounded generation (2 request errors in C); Course used fresh adaptation with a 512-token cap.}
+  \caption{Paired A/B/C evaluation on the same 200 BFCLv3 tasks. Historical used imported adaptation with unbounded generation. Course used fresh adaptation with a 512-token cap.}
   \label{tab:abc_results}
   \begin{tabularx}{\textwidth}{@{}p{41mm} rrr rrr@{}}
     \toprule
@@ -298,22 +176,37 @@ With executable exploration prompts and validated extraction enabled, 76/80 expl
   \end{tabularx}
 \end{table}
 
-Table~\ref{tab:abc_results} reveals a striking, reproducible pattern across both rounds:
-\begin{enumerate}
-  \item \textbf{Raw rules (B) consistently outperform both A and C:} B raises passes by $+10.5\pp$ (43 to 64) in the Historical run and $+6.0\pp$ (47 to 59) in Course, halving empty-turn failures (from 23 to 12 in both rounds) and reducing final-state mismatches (64 to 50 and 64 to 48).
-  \item \textbf{Evidence filtering (C) consistently loses 10 passes relative to B ($-5.0\pp$):} C drops from 64 to 54 ($+11/-21$) in Historical and from 59 to 49 ($+9/-19$) in Course. The deficit appears in both single-domain ($26\to 23$, $25\to 22$) and multi-domain ($38\to 31$, $34\to 27$) tasks, showing it is not caused by cross-domain prompt interference.
-  \item \textbf{Operational error reduction diverges from task validity:} C achieves the lowest visible tool-error rate in both rounds (8.3\% vs.\ 12.4\% in Historical; 10.6\% vs.\ 11.9\% in Course), yet fails more tasks on final state checks (final-state mismatches rebound from 50 to 61 and from 48 to 62). Avoiding malformed calls does not guarantee reaching the required terminal state.
-\end{enumerate}
+With executable exploration and validated extraction, 76/80 goals yielded feedback in each main run. Course remained flagged as degraded because four goals yielded none. Raw rules add 21 passes in Historical and 12 in Course. Filtering loses 10 passes against raw in each run, although it cuts visible tool error rates from 12.4\% to 8.3\% and from 11.9\% to 10.6\%, respectively. Final-state mismatches rise under filtering in both runs (50 to 61 and 48 to 62). The deficit occurs in both the single-domain and multi-domain groups. The paired counts in Table~\ref{tab:abc_results} include two Historical request errors and two Course generation-limit failures in C.
 
-\section{Disentangling Filtering, Compositional Transfer, and Loop Recovery}
-\label{sec:ablations}
+\begin{table}[!htbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{Model-annotated knowledge type and evidence-support counts across Historical and Fresh Course pools (provisional model judgments; pool totals, not 1-to-1 transitions; provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}).}
+  \label{tab:annotations}
+  \begin{tabularx}{\textwidth}{@{}Y r rrr rrr r@{}}
+    \toprule
+    & & \multicolumn{3}{c}{Knowledge Type} & \multicolumn{3}{c}{Evidence Support} & \\
+    \cmidrule(lr){3-5}\cmidrule(lr){6-8}
+    Rule Pool & Total & Env. & Task & Mixed & Supported & Contradicted & Insufficient & Unresolved \\
+    \midrule
+    Historical raw & 224 & 212 & 12 & 0 & 213 & 5 & 6 & 0 \\
+    Historical filtered & 93 & 83 & 7 & 3 & 84 & 3 & 6 & 3 \\
+    Fresh Course raw & 216 & 204 & 11 & 1 & 199 & 9 & 8 & 1 \\
+    Fresh Course filtered & 90 & 78 & 9 & 3 & 77 & 7 & 6 & 2 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
 
-\subsection{Exact Deduplication vs.\ Semantic Filtering}
+\newpage
+\paragraph{Extraction errors and scope leakage.}
+The annotator labels over 90\% of the raw rules environment-level in each pool. This is a model judgment (Table~\ref{tab:annotations}). One raw rule claimed that \code{echo} appends even though reading the file again showed that the original line was gone. Filtering corrected this extraction error. Another rule kept an exploration-specific symbol, price, and order ID after filtering, making it unsuitable for reuse across episodes. A third candidate conflated terminal echo with file-creating echo. Filtering removed the false claim, leaving file creation unrepresented. Together these traces show how editing the pool can fix a contradiction, retain a task value, or erase a useful branch (Appendix~\ref{app:traces}, items~1--3).
+
+\subsection{Exact Deduplication and Semantic Filtering}
 \label{sec:filter_ablation}
+A paired ablation with frozen Historical rules passes 62/200 with raw rules, 64/200 after exact deduplication, and 53/200 with the evidence-filtered pool. All four deduplication flips occur among the 83 tasks whose injected rules change. Exact deduplication alone shows no observed net loss on this set. The drop occurs under the full filter, which also merges, rewrites, and drops rules. The ablation does not isolate those semantic operations from one another (Table~\ref{tab:ablations}, Appendix~\ref{app:traces}).
 
-Because evidence filtering combined exact duplicate removal, semantic merging, rewriting, and deletion, we ran a paired 600-episode ablation comparing frozen Historical Pool B (224 rules), exact field-value deduplication (215 rules, changing injected prompts on 83 tasks), and frozen Pool C (93 rules; Appendix~\ref{app:impl_exp}).
-
-\begin{table}[t]
+\begin{table}[!htbp]
   \centering
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
@@ -333,148 +226,79 @@ Because evidence filtering combined exact duplicate removal, semantic merging, r
   \end{tabularx}
 \end{table}
 
-As shown in Table~\ref{tab:ablations}, exact deduplication passes 64/200 tasks vs.\ 62/200 for B ($+1.0\pp$, all 3 gains and 1 loss confined to the 83 tasks whose injected rule list changed). In contrast, C drops to 53/200 ($-5.5\pp$ relative to deduplication, $+9/-20$), proving that the 10--11 task regression arises from semantic merging, rewriting, or deletion rather than duplicate removal. Trajectory inspection confirms that filtered and raw pools steer early action choices in opposing directions on individual tasks (Appendix~\ref{app:traces}, item 4).
+\clearpage
+\section{Transfer Across Tasks and API Versions}
+\label{sec:ablations}
 
-\subsection{Six-Arm Transfer to Unseen Compositional Holdout Tasks}
+\subsection{Compositional Holdout}
 \label{sec:holdout}
+Because the upstream test IDs overlap the development set, we freeze 48 tasks in two known domains. Each domain (file system and vehicle control) contributes eight instances of each of three unseen compositions. The bank has zero ID, prompt, initial-state, or call-signature overlap with development data, and reference trajectories pass all 48 tasks. Six rotated arms evaluate the same bank at the Course cap (Appendix~\ref{app:impl_exp}).
 
-Because all 160 tasks in the upstream test split already appear inside the 200-task development set, evaluating genuine cross-composition generalization required generating an independent 48-task frozen bank (3 unseen multi-turn compositions $\times$ 8 instances across file-system and vehicle-control domains, seed 91048), verified programmatically to have zero ID, prompt, initial-state, or call-signature overlap with development data and 48/48 reference replay validity (Appendix~\ref{app:impl_exp}). Using Course's 3$\times$3 rule annotations, we evaluated six rotated arms per task (288 episodes total).
-
-\begin{table}[t]
+\begin{table}[!htbp]
   \centering
-  \footnotesize
-  \setlength{\tabcolsep}{3.5pt}
-  \caption{Frozen compositional holdout results (48 tasks, seed 91048, 512-token cap; provenance in Table~\ref{tab:runs}). Gains/losses are paired against no adaptation; the mixed/unclear pool had zero rules in both test domains (0/48 exposed).}
-  \label{tab:holdout}
-  \begin{tabularx}{\textwidth}{@{}p{33mm} r r r c r r r@{}}
+  \small
+  \caption{Compositional holdout. Gains and losses are paired against no adaptation.}
+  \label{tab:holdout_summary}
+  \begin{tabular}{@{}lrrrr@{}}
     \toprule
-    Condition & Pass / 48 & File & Veh. & Gains / Losses & Exp. & Ref.\ Prec./Rec. & Err./Calls \\
+    Rule pool & Total / 48 & File / 24 & Vehicle / 24 & Gains / Losses \\
     \midrule
-    \code{no\_\cbk{}adaptation} & 9 (18.8\%) & \textbf{5} & 4 & --- & 0/48 & 11.9 / 43.8\% & 9 / 879 \\
-    \code{gtta\_\cbk{}raw} & \textbf{11 (22.9\%)} & 1 & \textbf{10} & 11 / 9 & 48/48 & 18.2 / 65.4\% & 60 / 861 \\
-    \code{gtta\_\cbk{}evidence\_\cbk{}filtered} & 9 (18.8\%) & 1 & 8 & 9 / 9 & 48/48 & \textbf{31.2 / 74.6\%} & \textbf{0 / 574} \\
-    \code{environment} (raw) & 10 (20.8\%) & 1 & 9 & 10 / 9 & 48/48 & 18.0 / 66.3\% & 65 / 885 \\
-    \code{task} (raw) & 5 (10.4\%) & \textbf{5} & 0 & 0 / 4 & 24/48 & 20.8 / 49.6\% & 0 / 573 \\
-    \code{mixed\_\cbk{}or\_\cbk{}unclear} & 9 (18.8\%) & \textbf{5} & 4 & 0 / 0 & 0/48 & 12.1 / 43.8\% & 9 / 865 \\
+    No adaptation & 9 & 5 & 4 & --- \\
+    Raw & \textbf{11} & 1 & 10 & 11 / 9 \\
+    Filtered & 9 & 1 & 8 & 9 / 9 \\
+    Environment only & 10 & 1 & 9 & 10 / 9 \\
+    Task only & 5 & 5 & 0 & 0 / 4 \\
+    Mixed or unclear & 9 & 5 & 4 & 0 / 0 \\
     \bottomrule
-  \end{tabularx}
+  \end{tabular}
 \end{table}
 
-Table~\ref{tab:holdout} uncovers four generalization phenomena:
-\begin{enumerate}
-  \item \textbf{Aggregate stability hides complete turnover:} Raw rules pass 11/48 vs.\ 9/48 for the no-adaptation baseline, yet lose \emph{all 9} baseline passes while gaining 11 others ($+11/-9$); filtered rules trade 9 gains for 9 losses.
-  \item \textbf{Domain asymmetry:} Across raw, filtered, and environment-only arms, File drops from 5/24 to 1/24 ($-4$), while Vehicle rises from 4/24 to 8--10/24 ($+4$ to $+6$).
-  \item \textbf{Task-only pure negative transfer:} Injecting the single fresh task-labeled Vehicle rule (0 in File) into all 24 Vehicle tasks drops Vehicle passes from 4/24 to 0/24 ($+0/-4$) with 0 tool errors.
-  \item \textbf{Reference-call paradox:} Filtered rules lift reference-call precision (18.2\%$\to$31.2\%) and recall (65.4\%$\to$74.6\%) and remove all tool errors (60$\to$\textbf{0}), yet pass 2 fewer tasks than raw rules (e.g., omitting a climate-status query in a vehicle-control regression; Appendix~\ref{app:traces}, item 6). Manual review of all 31 regressions flags 15 File execution failures and 16 Vehicle cases with insufficient causal evidence (Appendix~\ref{app:impl_exp}).
-\end{enumerate}
+Raw rules lose all nine baseline successes while gaining 11 others. Raw, filtered, and environment-only rules trade four File passes for four to six Vehicle passes. The single task-scope Vehicle rule is exposed on 24 tasks and yields four losses and zero gains, with no visible tool errors. The mixed pool has no rules in either domain, so its tie says little about mixed memory. With filtering, visible tool errors fall from 60 to zero and the pass count falls by two. In one regression the agent set the climate state correctly but omitted the required status query. Exact reference-call precision still rises from 18.2\% with raw rules to 31.2\% with filtered rules. The paired review identifies execution failures in 15 File regressions, while evidence is insufficient to assign a cause in 16 Vehicle regressions (Table~\ref{tab:holdout}, Appendices~\ref{app:impl_exp} and~\ref{app:traces}).
 
-\subsection{Execution-Loop Recovery from Repeated Tool Calls}
-\label{sec:recovery}
-
-In our paired loop-recovery ablation (400 episodes on frozen Historical Pool B), the in-turn reminder fired 41 times across 37 tasks. As Table~\ref{tab:ablations} shows, this lightweight execution-control intervention raised passes from 60/200 to 71/200 ($+5.5\pp$; 12 gains, 1 regression), slashed step-limit failures by 44\% (59 down to 33), and cut total evaluation requests from 2,790 to 2,570. Freed trajectories shifted partially into final-state mismatches ($50\to 59$) and execution-response mismatches ($17\to 22$) when the agent still lacked semantic task solutions; illustrative recovery and sole-regression traces appear in Appendix~\ref{app:traces} (item 5) and Appendix~\ref{app:impl_exp}.
-
-\section{Continual Adaptation Under API Semantic Shift}
+\subsection{Online API Switch}
 \label{sec:streams}
+Three frozen 30-task Course streams change \code{echo} from overwrite to append before task 13. Tasks start with a nonempty file and include a scratch probe. Table~\ref{tab:stream_summary} compares four memory policies on the same task stream.
 
-To test whether scope-aware memory prevents interference when tool semantics shift online, we evaluate synthetic 30-task \code{echo} streams in which writing switches from overwrite to append (without an implicit newline) immediately before task 13. Each task initializes a non-empty file and asks for a delimited suffix update using a single write. We ran one Historical stream (seed 4051, 120 episodes) and three frozen Course streams (seeds 40511--40513, 360 episodes total), where each Course task also included a live scratch probe demonstrating append behavior (Appendix~\ref{app:impl_exp}).
-
-\begin{table}[t]
+\begin{table}[!htbp]
   \centering
-  \footnotesize
-  \setlength{\tabcolsep}{3.5pt}
-  \caption{Online \code{echo} environment-switch streams (overwrite $\to$ append before task 13; provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}): Historical (seed 4051) vs.\ Course (seeds 40511--40513 with live per-task scratch probes).}
-  \label{tab:streams}
-  \begin{tabularx}{\textwidth}{@{}Y ccc cc c@{}}
+  \small
+  \caption{Course API-switch outcomes pooled over three seeds. Stale exposure counts post-switch prompts containing the old overwrite rule.}
+  \label{tab:stream_summary}
+  \begin{tabular}{@{}lrrr@{}}
     \toprule
-    & \multicolumn{3}{c}{Pass Count by Window} & \multicolumn{2}{c}{Post-Switch Stale} & Post \\
-    \cmidrule(lr){2-4}\cmidrule(lr){5-6}
-    Memory Arm (Course, 3$\times$30 tasks) & Pre (1--12) & Early & Late & Exposed & Cited & Interf. \\
+    Memory policy & Pre-switch passes & Post-switch passes & Stale exposure \\
     \midrule
-    \code{reset} (empty memory) & 36 / 36 & 0 / 18 & 0 / 36 & 0 / 54 & 0 / 54 & 0 / 54 \\
-    \code{all\_\cbk{}history} (rules + records) & 36 / 36 & 0 / 18 & 0 / 36 & \textbf{54 / 54} & \textbf{54 / 54} & 0 / 54 \\
-    \code{versioned\_\cbk{}evidence} (\code{(domain, ver)}) & 36 / 36 & 0 / 18 & 0 / 36 & \textbf{0 / 54} & \textbf{0 / 54} & 0 / 54 \\
-    \code{unscoped\_\cbk{}task\_\cbk{}records} (records) & 36 / 36 & 0 / 18 & 0 / 36 & 0 / 54 & 0 / 54 & 0 / 54 \\
-    \midrule
-    \emph{Hist.\ seed \code{4051} (all 4 arms identical)} & 12 / 12 & 0 / 6 & 0 / 12 & 18/18 (\code{all}) & 18/18 (\code{all}) & 0 / 18 \\
+    Reset & 36 / 36 & 0 / 54 & 0 / 54 \\
+    All history & 36 / 36 & 0 / 54 & 54 / 54 \\
+    Domain and API version & 36 / 36 & 0 / 54 & 0 / 54 \\
+    Unscoped task records & 36 / 36 & 0 / 54 & 0 / 54 \\
     \bottomrule
-  \end{tabularx}
+  \end{tabular}
 \end{table}
 
-\begin{table}[t]
-  \centering
-  \footnotesize
-  \setlength{\tabcolsep}{3.5pt}
-  \caption{Resource measurements recorded across Historical A/B/C + Ablations and the completed Verified Course suite (provenance in Table~\ref{tab:runs}). Dollar cost and server GPU-hours are null.}
-  \label{tab:costs}
-  \begin{tabularx}{\textwidth}{@{}l Y r r r r r@{}}
-    \toprule
-    Suite & Stage / Arm & Requests & Prompt Tokens & Comp.\ Tok. & Repairs & Latency (s) \\
-    \midrule
-    \multirow{5}{*}{Hist.\ A/B/C} & Shared explore + extract & 903 & 3,190,415 & 47,339 & 47 & 491.4 \\
-    & Batch filter (C only) & 44 & 181,699 & 16,870 & 1 & 172.0 \\
-    & Eval A: \code{no\_\cbk{}adaptation} & 2,815 & 17,386,577 & 77,020 & 140 & 997.1 \\
-    & Eval B: \code{gtta\_\cbk{}raw} & 2,742 & 25,343,649 & 77,794 & 75 & 1,082.1 \\
-    & Eval C: \code{gtta\_\cbk{}filtered} & 2,710 & 20,289,769 & 78,638 & 89 & 2,125.7 \\
-    \midrule
-    \multirow{2}{*}{Recovery} & B: Frozen raw (control) & 2,790 & 25,774,225 & 76,290 & --- & 4,277.4 \\
-    & B + in-turn recovery hint & 2,570 & 23,627,059 & 78,278 & --- & 4,247.1 \\
-    \midrule
-    \multirow{7}{*}{Course} & Shared explore + extract & 903 & 3,190,415 & 46,169 & 47 & 1,001.9 \\
-    & Batch filter + 3$\times$3 taxonomy & 291 & 513,867 & 57,002 & 1 & 1,198.1 \\
-    & Base A: \code{no\_\cbk{}adaptation} & 2,708 & 16,496,063 & 73,746 & 139 & 1,921.9 \\
-    & Base B: \code{gtta\_\cbk{}raw} & 2,808 & 25,932,665 & 75,541 & 70 & 2,198.7 \\
-    & Base C: \code{gtta\_\cbk{}filtered} & 2,735 & 20,373,222 & 80,007 & 75 & 2,176.5 \\
-    & Holdout (6 arms $\times$ 48) & 3,007 & 16,668,812 & 67,621 & 146 & 1,949.2 \\
-    & Streams (4 arms $\times$ 90) & 360 & 342,948 & 19,863 & 0 & 697.7 \\
-    \midrule
-    \textbf{Course} & \textbf{Total (all 5 stages)} & \textbf{12,812} & \textbf{83,517,992} & \textbf{419,949} & \textbf{478} & \textbf{11,144.0} \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
+Version matching eliminates stale exposure, but the agent still passes the full target string to the append operation instead of only the suffix, even when it cites the fresh rule. For example, a probe demonstrates that \code{sentinel} becomes \code{sentinel|probe}, but on a later task the agent appends the existing prefix along with the desired suffix, duplicating the prefix in the final file. The reset arm also fails every post-switch task, giving zero excess paired losses against reset. The stream separates stale retrieval from action construction within this synthetic setting (Table~\ref{tab:streams}, Appendix~\ref{app:traces}).
 
-Table~\ref{tab:streams} reveals a clean mechanistic separation between \emph{retrieval hygiene} and \emph{action construction}:
-\begin{itemize}
-  \item \textbf{Version-scoped retrieval achieves 100\% stale-rule suppression:} In the all-history arm, the stale overwrite rule enters the prompt on 54/54 post-switch tasks (18/18 in Historical), and the model self-reports citing it on all 54/54 tasks. By contrast, versioned evidence blocks stale rules completely (0/54 exposed and cited) while surfacing only the fresh append rule backed by the current task's scratch probe; no arm used an old task's filename or entity (0/54; Appendix~\ref{app:impl_exp}).
-  \item \textbf{Accurate retrieval does not cure inverse action construction:} Despite seeing zero stale rules and explicitly citing the fresh append rule, versioned evidence failed 54/54 post-switch tasks because the agent repeatedly wrote the full target string instead of the incremental suffix delta (Appendix~\ref{app:traces}, item 7). Because the reset arm also scored 0/54 post-switch, paired interference relative to reset is 0/54 across all arms.
-\end{itemize}
-
-\section{Computational Efficiency and Cost--Quality Trade-Offs}
+\clearpage
+\section{Efficiency and Loop Recovery}
 \label{sec:efficiency}
 
-\subsection{End-to-End Resource Measurements}
-\label{sec:resources}
-
-Table~\ref{tab:costs} summarizes client-measured requests, tokens, repairs, and latency. Across all five Course stages, the ledger recorded \textbf{12,812} successful requests, \textbf{83,517,992} prompt tokens, \textbf{419,949} completion tokens, \textbf{478} repairs, and \textbf{11,144.0\,s} (3.10\,h) of request latency. On our local four-GPU vLLM server (Qwen3.5-9B, \code{bfloat16}, tensor-parallel 4) without external billing or GPU accounting, dollar cost and GPU-hours are unavailable and reported as null.
-
-\subsection{Architectural Efficiency Choices and Justification}
-\label{sec:efficiency_choices}
-
-Five choices keep execution tractable (details in Appendix~\ref{app:impl_exp}):
-(1)~\textbf{Amortized adaptation:} Exploration (3.14M tokens) and extraction (53.5K) run once and freeze across arms.
-(2)~\textbf{Sidecar provenance:} Keeping quotes and rationales out of prompts avoids prompt bloat over 2,700+ calls/arm.
-(3)~\textbf{Domain scoping:} Filtering injected rules to active task domains cuts a representative multi-domain prompt by 41\% (31.6 to 18.6\,KB).
-(4)~\textbf{Micro-batch filtering:} Size-6 batches with binary split finish all 8 domains in 40--44 requests (170K--182K tokens, $<0.9\%$ of eval) with zero schema errors.
-(5)~\textbf{Bounded decoding \& caching:} Disabling thinking, capping generation length (512 tokens on BFCL, 384 on streams), and SHA-256 caching prevent runaway latency and recomputation.
-
-\subsection{Quality vs.\ Computational Cost Frontier}
-\label{sec:frontier}
-
-\begin{figure}[t]
+\begin{figure}[!htbp]
 \centering
-\begin{subfigure}[t]{0.49\textwidth}
+\begin{subfigure}{0.95\textwidth}
 \centering
 \begin{tikzpicture}
 \begin{axis}[
   width=\linewidth,
-  height=3.40cm,
+  height=4.25cm,
   xlabel={Eval.\ Prompt Tokens (Millions)},
   ylabel={BFCLv3 Pass Rate (\%)},
   xmin=15.5, xmax=27.2,
   ymin=17.5, ymax=40.5,
   grid=major,
   grid style={dashed, gray!30},
-  legend style={font=\tiny, at={(0.03,0.97)}, anchor=north west, fill=white, fill opacity=0.9, draw=gray!50},
-  tick label style={font=\scriptsize},
+  legend columns=4,
+  legend style={font=\footnotesize, at={(0.5,1.02)}, anchor=south, draw=none, /tikz/every even column/.append style={column sep=5pt}},
+  tick label style={font=\footnotesize},
   label style={font=\footnotesize}
 ]
   % Course trajectory
@@ -491,7 +315,7 @@ Five choices keep execution tractable (details in Appendix~\ref{app:impl_exp}):
     (20.29, 27.0)
     (25.34, 32.0)
   };
-  \addlegendentry{Hist.\ A/B/C (A, C, B)}
+  \addlegendentry{Historical (A, C, B)}
 
   % Filter ablation
   \addplot[color=warmamber, only marks, mark=triangle*, mark size=2.5pt] coordinates {
@@ -499,7 +323,7 @@ Five choices keep execution tractable (details in Appendix~\ref{app:impl_exp}):
     (25.48, 31.0)
     (26.12, 32.0)
   };
-  \addlegendentry{Filter Abl.\ (C, B, Dedup)}
+  \addlegendentry{Filter (C, B, Dedup)}
 
   % Repeat recovery arrow & points
   \addplot[color=crimson, thick, mark=diamond*, mark size=2.6pt] coordinates {
@@ -509,35 +333,37 @@ Five choices keep execution tractable (details in Appendix~\ref{app:impl_exp}):
   \addlegendentry{Recovery (B, B+Hint)}
 
   % Annotations
-  \node[font=\tiny, anchor=south, text=tealaccent] at (axis cs:16.7,24.1) {A (23.5\%)};
-  \node[font=\tiny, anchor=north, text=navy] at (axis cs:17.3,21.0) {A (21.5\%)};
-  \node[font=\tiny, anchor=north west, text=tealaccent] at (axis cs:20.45,24.4) {C (24.5\%)};
-  \node[font=\tiny, anchor=south east, text=navy] at (axis cs:20.2,27.3) {C (27.0\%)};
-  \node[font=\tiny, anchor=north, text=tealaccent] at (axis cs:25.7,28.8) {B (29.5\%)};
-  \node[font=\tiny, anchor=south west, text=crimson] at (axis cs:23.4,35.9) {\textbf{B+Hint (35.5\%)}};
+  \node[font=\scriptsize, anchor=south, text=tealaccent] at (axis cs:16.55,24.1) {A (23.5\%)};
+  \node[font=\scriptsize, anchor=north, text=navy] at (axis cs:17.39,21.0) {A (21.5\%)};
+  \node[font=\scriptsize, anchor=north, text=tealaccent] at (axis cs:20.37,24.0) {C (24.5\%)};
+  \node[font=\scriptsize, anchor=south east, text=navy] at (axis cs:20.2,27.3) {C (27.0\%)};
+  \node[font=\scriptsize, anchor=north, text=tealaccent] at (axis cs:25.9,28.8) {B (29.5\%)};
+  \node[font=\scriptsize, anchor=south, text=crimson] at (axis cs:23.63,36.0) {\textbf{B+Hint (35.5\%)}};
   \draw[-{Stealth[length=2mm]}, crimson, thick] (axis cs:25.77,30.0) -- (axis cs:23.70,35.3);
 \end{axis}
 \end{tikzpicture}
 \subcaption{Quality--cost frontier across 200-task arms.}
 \end{subfigure}
-\hfill
-\begin{subfigure}[t]{0.49\textwidth}
+
+\medskip
+\begin{subfigure}{0.95\textwidth}
 \centering
 \begin{tikzpicture}
 \begin{axis}[
   ybar stacked,
-  bar width=11pt,
+  bar width=22pt,
   width=\linewidth,
-  height=3.40cm,
+  height=4.10cm,
   ylabel={Failed Tasks (out of 200)},
   symbolic x coords={Hist A, Hist B, Hist C, Rec B, Rec+Hint},
   xtick=data,
-  x tick label style={font=\tiny, rotate=18, anchor=east},
+  enlarge x limits=0.14,
   ymin=0, ymax=175,
   grid=major,
   grid style={dashed, gray!30},
-  legend style={font=\tiny, at={(0.98,0.98)}, anchor=north east, fill=white, fill opacity=0.9, draw=gray!50, legend columns=2},
-  tick label style={font=\scriptsize},
+  legend columns=5,
+  legend style={font=\footnotesize, at={(0.5,1.02)}, anchor=south, draw=none, /tikz/every even column/.append style={column sep=5pt}},
+  tick label style={font=\footnotesize},
   label style={font=\footnotesize}
 ]
   \addplot[fill=navy!75, draw=navy] coordinates {(Hist A,52) (Hist B,57) (Hist C,58) (Rec B,59) (Rec+Hint,33)};
@@ -550,33 +376,33 @@ Five choices keep execution tractable (details in Appendix~\ref{app:impl_exp}):
 \end{tikzpicture}
 \subcaption{Failure-mode shift under rules and recovery.}
 \end{subfigure}
-\caption{Efficiency and failure-mode trade-offs on BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base} (provenance in Table~\ref{tab:runs}). \textbf{(a)}~Raw rules (B) gain $+6.0$ to $+10.5\pp$ at $+45.8\%$--$57.2\%$ prompt tokens; filtering (C) saves $\sim$20\% tokens ($-5.0\pp$); recovery (B+Hint) improves both ($+5.5\pp$, $-8.3\%$ tokens). \textbf{(b)}~Recovery cuts 26 step-limit hangs ($59\to 33$).}
+\caption{Token use, pass rates, and failure modes on BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base}. Table~\ref{tab:runs} documents the runs.}
 \label{fig:efficiency}
 \end{figure}
 
-Figure~\ref{fig:efficiency} summarizes the cost--quality trade-offs across our 200-task runs:
-\begin{itemize}
-  \item \textbf{Raw rules (B vs.\ A):} Gain $+6.0$ to $+10.5\pp$ at $+7.96\text{M}$--$9.44\text{M}$ eval prompt tokens ($+45.8\%$--$57.2\%$) plus 3.19M shared adaptation tokens ($\sim$0.76M--1.57M eval tokens per extra pass).
-  \item \textbf{Evidence filtering (C vs.\ B):} Spends 0.17M--0.18M filter tokens to save 5.05M (19.9\%)--5.56M (21.4\%) eval tokens, but loses 10 passes in both rounds---suited only to strict token caps.
-  \item \textbf{Loop recovery (B+Hint vs.\ B):} Strictly dominates B, cutting 220 requests ($-7.9\%$), 2.15M prompt tokens ($-8.3\%$), and 26 step-limit hangs ($-44.1\%$) while adding 11 net passes ($+5.5\pp$).
-\end{itemize}
+Raw rules raise development pass rates by 6.0--10.5 percentage points at a 45.8--57.2\% evaluation prompt-token premium (Figure~\ref{fig:efficiency}). Filtering saves 19.9--21.4\% of B's evaluation prompt tokens with a net loss of ten passes in each run. The Course suite records 12,812 successful requests and 83.52M prompt tokens. Its 11,144 seconds are accumulated client request latency. GPU-hours and dollar cost are unavailable (Tables~\ref{tab:costs} and~\ref{tab:full_costs}).
 
-\section{Conclusions, Limitations, and Reproducibility}
+\subsection{In-Turn Recovery from Repeated Calls}
+\label{sec:recovery}
+A separate recovery intervention issues one reminder after three consecutive identical call lists and nonempty responses in a turn. On frozen raw rules, it raises passes from 60 to 71 out of 200 (12 gains, one loss), reduces step-limit failures from 59 to 33, and cuts evaluation prompt tokens by 8.3\%. The reminder fires on 37 tasks, and total requests drop from 2,790 to 2,570. Some trajectories still end with a state or response mismatch after leaving the loop (Table~\ref{tab:ablations}, Appendix~\ref{app:traces}, item~5).
+
+\clearpage
+\section{Conclusion}
 \label{sec:conclusions}
-
-We reproduced and audited nonparametric DG on BFCLv3 (\code{r2llab/\cbk{}GTTA@24ba3040}). \textbf{(RQ1)} Single-model substitutes fail without executable exploration and validated extraction. \textbf{(RQ2)} Over 90\% of rules appear environment-scoped, yet traces expose contradicted extractions and task-value leakage; filtering saves $\sim$20\% prompt tokens and cuts tool errors at a 10-pass cost. \textbf{(RQ3)} Raw rules net $11/48$ vs.\ $9/48$ on holdout ($+6$ Vehicle, $-4$ File), task-only rules cause pure negative transfer in Vehicle ($4\to 0$), and versioned retrieval blocks stale exposure ($54/54\to 0/54$) after an \code{echo} switch without fixing inverse argument construction. \textbf{(RQ4)} Loop recovery is Pareto-optimal ($+5.5\pp$, $-8.3\%$ tokens).
-
-\paragraph{Limitations and reproducibility.}
-Runs use substitute models (Qwen3.5-9B, DeepSeek-Flash) rather than GPT-4.1, GPT-4o, or o3; Course caps BFCL at 512 tokens (counting generation-limit failures in the denominator). Historical batched and Course evaluate the same fixed task set under different settings (imported adaptation/unbounded vs.\ fresh/512 cap), not independent replications; counts reflect fixed benchmarks, not significance. Taxonomy labels are model judgments, regression flags are diagnostic, zero post-switch passes bound interference at $0/54$, and dollar cost and GPU-hours stay null. Code, configurations, and run artifacts are listed in Appendix~\ref{app:codebase}, Table~\ref{tab:runs}, and Appendix~\ref{app:impl_exp}.
+Raw rules improve development outcomes, but scope and task composition determine how that gain transfers. The trace audit separates incorrect extraction (an append claim contradicted by the observation), inappropriate transfer (a task-only rule harms Vehicle tasks), and execution failure (fresh append evidence still leads to a wrong argument). Version-aware retrieval addresses stale exposure, and a repeated-call reminder improves the measured cost--quality trade-off on the frozen task set. The substitute models, fixed task sets, tentative taxonomy labels, two holdout domains, and one synthetic semantic switch limit generalization. The two development runs evaluate the same tasks under different protocols. Appendix~\ref{app:codebase} locates the code, configs, and run artifacts.
 
 \begin{ack}
 This work was completed as the Final Project for AIAA-4051 (Project 9: Test-Time Adaptation for LLM Agents) at The Hong Kong University of Science and Technology (Guangzhou). We thank the authors of GTTA and BFCLv3 for releasing their open-source evaluation harnesses and exploration tasks. No external funding was received for this study.
+
+\textbf{Author contributions.} Junhang SU reproduced the paper's Dynamics Grounding baseline, designed the optimization experiments, and wrote the report. Hanting Wang organized the results and created the poster.
+
+\textbf{AI use disclosure.} OpenAI Codex helped implement the optimization experiment code.
 \end{ack}
 
 \bibliographystyle{unsrtnat}
 \bibliography{references}
 
-\newpage
+\clearpage
 \appendix
 
 \section{Codebase Architecture, Reused vs.\ Modified Boundary, and Traceability}
@@ -613,7 +439,7 @@ Table~\ref{tab:modules} maps every module in \code{gtta/\cbk{}} to its responsib
   \setlength{\tabcolsep}{2.2pt}
   \caption{Run lines, code entry points, configs, protocols, output directories, and the report tables each feeds.}
   \label{tab:runs}
-  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{11mm} Y Y Y Y >{\raggedright\arraybackslash}p{7.5mm} >{\raggedright\arraybackslash}p{14.5mm} >{\raggedright\arraybackslash}p{14.5mm}@{}}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{11mm} Y Y Y Y >{\raggedright\arraybackslash}p{8.3mm} >{\raggedright\arraybackslash}p{14.5mm} >{\raggedright\arraybackslash}p{14.5mm}@{}}
     \toprule
     Run & Entry point / modules & Config $\to$ protocol & Output dir & Adaptation \& rule provenance & Gen.\ cap & Fingerprints & Reported in \\
     \midrule
@@ -664,7 +490,7 @@ Because upstream simulators use module globals and Python's global RNG (\code{Ve
 
 Our results come from two run lines (cataloged per table in Table~\ref{tab:runs}): \textbf{Historical batched} (\code{gtta.paper} A/B/C, frozen-rule ablations in \code{filter\_\cbk{}ablation.py}/\code{repeat\_\cbk{}recovery.py}, and standalone \code{gtta.environment\_\cbk{}switch}) and \textbf{Verified Course} (\code{gtta.course} 5-stage suite). Both ran with \code{verify\_\cbk{}fingerprints=True} (\code{fingerprint verification=True} in \code{run.log}): Historical batched (\code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched}) imported 80 exploration and 75 extraction caches from \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink} via \code{prepare --reuse-adaptation-from} (\code{adaptation\_\cbk{}import.json}, restricting code diffs relative to \code{...\_\cbk{}nothink} to \code{gtta/\cbk{}evidence\_\cbk{}abc.py} and \code{gtta/\cbk{}paper.py}), left \code{max\_\cbk{}tokens=null}, hit 2 request errors in C, and omitted serving metadata, whereas Course (\code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b}) recomputed adaptation, pinned vLLM rev.~\code{c2022362} and frozen inputs (\code{verified\_\cbk{}run=true}), and capped BFCL at \code{policy\_\cbk{}max\_\cbk{}tokens=512}. Both A/B/C rounds ran \code{Qwen3.5-9B} (vLLM \code{0.20.0+cu128}, \code{bfloat16}, \code{TP=4}, thinking disabled, temp 0, \code{flexible} decoding with 1 repair, rotating \code{ABC}/\code{BCA}/\code{CAB} order across all 200 \code{multi\_\cbk{}turn\_\cbk{}base} tasks); Course still logged \code{pipeline\_\cbk{}degraded=true} solely for the 4/80 \code{no\_\cbk{}evidence} explorations, with zero extraction/filtering failures.
 
-Across tables in the main text: Table~\ref{tab:annotations}'s Historical rows were annotated during Course's \code{taxonomy} stage over frozen \code{data/\cbk{}course/\cbk{}historical\_\cbk{}evidence.json} (from \code{qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched}); Table~\ref{tab:ablations} reports \code{gtta/\cbk{}filter\_\cbk{}ablation.py} (\code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}filter\_\cbk{}ablation\_\cbk{}first}) and \code{gtta/\cbk{}repeat\_\cbk{}recovery.py} (\code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}repeat\_\cbk{}recovery\_\cbk{}first}) over frozen Historical B/C artifacts; and Table~\ref{tab:streams} compares Historical (\code{gtta/\cbk{}environment\_\cbk{}switch.py}, \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}environment\_\cbk{}switch\_\cbk{}20261120}, seed \code{4051}) against Course (\code{gtta/\cbk{}course\_\cbk{}stream.py}, \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b}, seeds \code{40511--40513}).
+For the experimental results reported here and in Appendix~\ref{app:detailed_results}: Table~\ref{tab:annotations}'s Historical rows were annotated during Course's \code{taxonomy} stage over frozen \code{data/\cbk{}course/\cbk{}historical\_\cbk{}evidence.json} (from \code{qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched}); Table~\ref{tab:ablations} reports \code{gtta/\cbk{}filter\_\cbk{}ablation.py} (\code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}filter\_\cbk{}ablation\_\cbk{}first}) and \code{gtta/\cbk{}repeat\_\cbk{}recovery.py} (\code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}repeat\_\cbk{}recovery\_\cbk{}first}) over frozen Historical B/C artifacts; and Table~\ref{tab:streams} compares Historical (\code{gtta/\cbk{}environment\_\cbk{}switch.py}, \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}environment\_\cbk{}switch\_\cbk{}20261120}, seed \code{4051}) against Course (\code{gtta/\cbk{}course\_\cbk{}stream.py}, \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b}, seeds \code{40511--40513}).
 
 \subsection{Substitute-Run Audit Details}
 \label{app:impl_baselines}
@@ -935,5 +761,127 @@ all_history:        supplied=["r-0cd44dd1fb"(v1),"r-741492f9a4"(v2)], cited=["r-
 versioned_evidence: supplied=["r-741492f9a4"(v2 only)], cited=["r-741492f9a4"]
                     write="batch-71729|check-71730" -> "batch-71729batch-71729|check-71730"
 \end{verbatim}}
+
+\section{Detailed Experimental Results}
+\label{app:detailed_results}
+
+The tables below give the full reference and substitute baselines, the knowledge rubric, the paired holdout metrics, the stream outcomes, and the resource measurements behind the main-text summaries.
+
+\subsection{Baselines and Knowledge Scope}
+
+\begin{table}[!htbp]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{Published GTTA reference scores \cite{chen2025gtta} and early single-model substitute runs on all 200 BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base} tasks. Substitute runs logged \code{pipeline\_\cbk{}degraded=true} and \code{verify\_\cbk{}fingerprints=False} and are not directly comparable to the paper's multi-model stack.}
+  \label{tab:baselines}
+  \begin{tabularx}{\textwidth}{@{}p{39mm} Y r r r c@{}}
+    \toprule
+    Source & Evaluation Model & No Adaptation & Filtered DG & $\Delta$ (pp) & Gains / Losses \\
+    \midrule
+    Paper v1, Table 2 \cite{chen2025gtta} & GPT-4.1 & 55.5\% & 64.0\% & $+8.5$ & --- \\
+    Paper v1, Table 2 \cite{chen2025gtta} & Qwen2.5-14B-Instruct & 18.5\% & 22.0\% & $+3.5$ & --- \\
+    \midrule
+    Substitute (\code{vllm\_\cbk{}1102}) & Qwen3.5-9B & 88 / 200 (44.0\%) & 95 / 200 (47.5\%) & $+3.5$ & 18 / 11 \\
+    Substitute (\code{deepseek\_\cbk{}repro}) & \code{deepseek-flash} & 111 / 200 (55.5\%) & 98 / 200 (49.0\%) & $-6.5$ & 16 / 29 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{Knowledge scope rubric distinguishing reusable environment dynamics from transient episode observations and ambiguous candidates.}
+  \label{tab:rubric}
+  \begin{tabularx}{\textwidth}{@{}p{26mm} Y Y@{}}
+    \toprule
+    Knowledge Type & Observable Evidence and Concrete Examples & Retention and Injection Policy \\
+    \midrule
+    \textbf{Environment-level} & Reading the same file before and after a write shows \code{echo} with a filename overwrites existing content; error feedback reveals an auth prerequisite. & Retain API domain, precondition, and observable outcome; generalize incidental names while preserving scope conditions. \\
+    \textbf{Task-level} & Specific text returned by \code{cat}, current working directory, stock quote price, or a newly created \code{order\_\cbk{}id} from a query. & Keep inside current episode conversation context only; discard when the task ends. \\
+    \textbf{Mixed or uncertain} & Candidate claims \code{echo} appends to an existing file, or writes to an empty file where appending and overwriting are indistinguishable. & Re-read the same target object or defer reuse; if stripping instance values, recheck that evidence still supports the generalized claim. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Holdout and API Switch}
+
+\begin{table}[!htbp]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{Frozen compositional holdout results (48 tasks, seed 91048, 512-token cap; provenance in Table~\ref{tab:runs}). Gains/losses are paired against no adaptation; the mixed/unclear pool had zero rules in both test domains (0/48 exposed).}
+  \label{tab:holdout}
+  \begin{tabularx}{\textwidth}{@{}p{33mm} r r r c r r r@{}}
+    \toprule
+    Condition & Pass / 48 & File & Veh. & Gains / Losses & Exp. & Ref.\ Prec./Rec. & Err./Calls \\
+    \midrule
+    \code{no\_\cbk{}adaptation} & 9 (18.8\%) & \textbf{5} & 4 & --- & 0/48 & 11.9 / 43.8\% & 9 / 879 \\
+    \code{gtta\_\cbk{}raw} & \textbf{11 (22.9\%)} & 1 & \textbf{10} & 11 / 9 & 48/48 & 18.2 / 65.4\% & 60 / 861 \\
+    \code{gtta\_\cbk{}evidence\_\cbk{}filtered} & 9 (18.8\%) & 1 & 8 & 9 / 9 & 48/48 & \textbf{31.2 / 74.6\%} & \textbf{0 / 574} \\
+    \code{environment} (raw) & 10 (20.8\%) & 1 & 9 & 10 / 9 & 48/48 & 18.0 / 66.3\% & 65 / 885 \\
+    \code{task} (raw) & 5 (10.4\%) & \textbf{5} & 0 & 0 / 4 & 24/48 & 20.8 / 49.6\% & 0 / 573 \\
+    \code{mixed\_\cbk{}or\_\cbk{}unclear} & 9 (18.8\%) & \textbf{5} & 4 & 0 / 0 & 0/48 & 12.1 / 43.8\% & 9 / 865 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{table}[!htbp]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{Online \code{echo} environment-switch streams (overwrite $\to$ append before task 13; provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}): Historical (seed 4051) vs.\ Course (seeds 40511--40513 with live per-task scratch probes).}
+  \label{tab:streams}
+  \begin{tabularx}{\textwidth}{@{}Y ccc cc c@{}}
+    \toprule
+    & \multicolumn{3}{c}{Pass Count by Window} & \multicolumn{2}{c}{Post-Switch Stale} & Post \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-6}
+    Memory Arm (Course, 3$\times$30 tasks) & Pre (1--12) & Early & Late & Exposed & Cited & Interf. \\
+    \midrule
+    \code{reset} (empty memory) & 36 / 36 & 0 / 18 & 0 / 36 & 0 / 54 & 0 / 54 & 0 / 54 \\
+    \code{all\_\cbk{}history} (rules + records) & 36 / 36 & 0 / 18 & 0 / 36 & \textbf{54 / 54} & \textbf{54 / 54} & 0 / 54 \\
+    \code{versioned\_\cbk{}evidence} (\code{(domain, ver)}) & 36 / 36 & 0 / 18 & 0 / 36 & \textbf{0 / 54} & \textbf{0 / 54} & 0 / 54 \\
+    \code{unscoped\_\cbk{}task\_\cbk{}records} (records) & 36 / 36 & 0 / 18 & 0 / 36 & 0 / 54 & 0 / 54 & 0 / 54 \\
+    \midrule
+    \emph{Hist.\ seed \code{4051} (all 4 arms identical)} & 12 / 12 & 0 / 6 & 0 / 12 & 18/18 (\code{all}) & 18/18 (\code{all}) & 0 / 18 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\newpage
+\subsection{Resource Measurements}
+
+\begin{table}[!htb]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{Resource measurements recorded across Historical A/B/C + Ablations and the completed Verified Course suite (provenance in Table~\ref{tab:runs}). Dollar cost and server GPU-hours are null.}
+  \label{tab:costs}
+  \begin{tabularx}{\textwidth}{@{}l Y r r r r r@{}}
+    \toprule
+    Suite & Stage / Arm & Requests & Prompt Tokens & Comp.\ Tok. & Repairs & Latency (s) \\
+    \midrule
+    \multirow{5}{*}{Hist.\ A/B/C} & Shared explore + extract & 903 & 3,190,415 & 47,339 & 47 & 491.4 \\
+    & Batch filter (C only) & 44 & 181,699 & 16,870 & 1 & 172.0 \\
+    & Eval A: \code{no\_\cbk{}adaptation} & 2,815 & 17,386,577 & 77,020 & 140 & 997.1 \\
+    & Eval B: \code{gtta\_\cbk{}raw} & 2,742 & 25,343,649 & 77,794 & 75 & 1,082.1 \\
+    & Eval C: \code{gtta\_\cbk{}filtered} & 2,710 & 20,289,769 & 78,638 & 89 & 2,125.7 \\
+    \midrule
+    \multirow{2}{*}{Recovery} & B: Frozen raw (control) & 2,790 & 25,774,225 & 76,290 & --- & 4,277.4 \\
+    & B + in-turn recovery hint & 2,570 & 23,627,059 & 78,278 & --- & 4,247.1 \\
+    \midrule
+    \multirow{7}{*}{Course} & Shared explore + extract & 903 & 3,190,415 & 46,169 & 47 & 1,001.9 \\
+    & Batch filter + 3$\times$3 taxonomy & 291 & 513,867 & 57,002 & 1 & 1,198.1 \\
+    & Base A: \code{no\_\cbk{}adaptation} & 2,708 & 16,496,063 & 73,746 & 139 & 1,921.9 \\
+    & Base B: \code{gtta\_\cbk{}raw} & 2,808 & 25,932,665 & 75,541 & 70 & 2,198.7 \\
+    & Base C: \code{gtta\_\cbk{}filtered} & 2,735 & 20,373,222 & 80,007 & 75 & 2,176.5 \\
+    & Holdout (6 arms $\times$ 48) & 3,007 & 16,668,812 & 67,621 & 146 & 1,949.2 \\
+    & Streams (4 arms $\times$ 90) & 360 & 342,948 & 19,863 & 0 & 697.7 \\
+    \midrule
+    \textbf{Course} & \textbf{Total (all 5 stages)} & \textbf{12,812} & \textbf{83,517,992} & \textbf{419,949} & \textbf{478} & \textbf{11,144.0} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
 
 \end{document}
