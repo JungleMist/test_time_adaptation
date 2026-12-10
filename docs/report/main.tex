@@ -89,7 +89,7 @@ We reproduce the nonparametric \emph{Dynamics Grounding} (DG) baseline from Grou
 \end{itemize}
 
 \paragraph{Contributions.}
-We contribute: (1) a SHA-256 fingerprint-verified reproduction harness over pinned \code{r2llab/\cbk{}GTTA@24ba3040} (\S\ref{sec:method}); (2) evidence-linked extraction, action-sorted recursive batch filtering, and a 3$\times$3 scope/support taxonomy (\S\ref{sec:repro_abc}); (3) controlled ablations isolating exact deduplication, evaluating 6-arm transfer on 48 compositional holdout tasks, and demonstrating Pareto-improving repeated-call loop recovery (\S\ref{sec:ablations}); (4) multi-seed \code{overwrite}$\to$\code{append} stream evaluations separating stale retrieval from action construction (\S\ref{sec:streams}); and (5) a complete 12,812-request, 83.52M-prompt-token cost analysis (\S\ref{sec:efficiency}).
+We contribute: (1) a fingerprint-verified reproduction harness over the pinned official implementation (\S\ref{sec:method}); (2) evidence-linked extraction, action-sorted recursive batch filtering, and a 3$\times$3 scope/support taxonomy (\S\ref{sec:repro_abc}); (3) controlled ablations isolating exact deduplication, evaluating 6-arm transfer on 48 compositional holdout tasks, and demonstrating Pareto-improving repeated-call loop recovery (\S\ref{sec:ablations}); (4) multi-seed overwrite-to-append stream evaluations separating stale retrieval from action construction (\S\ref{sec:streams}); and (5) a complete 12,812-request, 83.52M-prompt-token cost analysis (\S\ref{sec:efficiency}).
 
 \section{Related Work and Positioning}
 \label{sec:related}
@@ -153,38 +153,31 @@ BFCLv3 \cite{patil2025bfcl} grades multi-turn tool use via \code{multi\_\cbk{}tu
   \fill[navy!85] (bus -| hold.north) circle (1.1pt);
 \end{tikzpicture}%
 }
-\caption{End-to-end architecture of \code{gtta/\cbk{}}. Upstream simulators, prompts, and \code{multi\_\cbk{}turn\_\cbk{}checker} are accessed exclusively via \code{gtta/\cbk{}upstream.py} without modifying \code{third\_\cbk{}party/\cbk{}GTTA}. Sidecar evidence stays out of evaluation prompts, and all formal arms enforce SHA-256 locks via \code{manifest.json} and \code{evaluation.freeze.json} (dashed: synthetic \code{echo} stream).}
+\caption{End-to-end architecture of our reproduction and evaluation pipeline. Upstream simulators, prompts, and the official checker are accessed exclusively through a thin read-only adapter; evidence sidecars stay out of evaluation prompts, and all formal arms are SHA-256-locked (dashed: synthetic \code{echo} stream; implementation details in Appendix~\ref{app:impl_reuse}).}
 \label{fig:architecture}
 \end{figure}
 
-Figure~\ref{fig:architecture} illustrates our reproduction and evaluation pipeline implemented in \code{gtta/\cbk{}}. Below we distinguish components reused directly from upstream \cite{r2llab2025gttacode} from local engineering added for provenance, failure isolation, and controlled experimentation.
+Figure~\ref{fig:architecture} illustrates our reproduction and evaluation pipeline. Below we distinguish components reused directly from upstream \cite{r2llab2025gttacode} from local engineering added for provenance, failure isolation, and controlled experimentation.
 
 \subsection{Reused Upstream Components vs.\ Local Engineering}
 \label{sec:reuse_vs_local}
 
-\paragraph{Reused verbatim via \code{gtta/\cbk{}upstream.py}.}
-We pin \code{third\_\cbk{}party/\cbk{}GTTA} to commit \code{24ba3040d3131ca49367ec12898e2150eb31aa5d} without in-place edits, reusing: (i) all eight Python APIs (\code{GorillaFileSystem}, \code{MathAPI}, \code{MessageAPI}, \code{TwitterAPI}, \code{TicketAPI}, \code{TradingBot}, \code{TravelAPI}, \code{VehicleControlAPI}); (ii) all 80 released exploration goals (\code{multi\_\cbk{}turn\_\cbk{}exploration.json}, preserving unwrapped \code{initial\_\cbk{}config} fallback); (iii) all 200 \code{multi\_\cbk{}turn\_\cbk{}base} tasks (65 single-domain, 135 multi-domain) and ground-truth calls; (iv) upstream prompt templates; and (v) the official AST parser and \code{multi\_\cbk{}turn\_\cbk{}checker}.
-
-\paragraph{Isolation, prompt-injection fix (\code{task\_\cbk{}dynamics\_\cbk{}v2}), and caching.}
-Because upstream simulators use module globals and Python's global RNG (\code{VehicleControlAPI}), \code{gtta/\cbk{}upstream.py} isolates each episode in a fresh \code{gtta\_\cbk{}<uuid>} namespace with its own \code{random.Random(42)} state and wraps grading in \code{isolated\_\cbk{}grading()}; diagnostic state (\code{serialize}) stays out-of-band. We also fixed an early local bug (\code{task\_\cbk{}dynamics\_\cbk{}v2}) that injected all eight domains into every prompt instead of selecting \code{initial\_\cbk{}config.keys()} (which had inflated \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}50} from 18,613 to 31,589 bytes), falling back cleanly to \code{DEFAULT\_\cbk{}SYSTEM\_\cbk{}PROMPT} on empty rule sets to avoid upstream's \code{KeyError}. Formal protocols enforce \code{verify\_\cbk{}fingerprints=True} via \code{manifest.json}, repair interrupted ledger tails via \code{repair\_\cbk{}ledger()}, and cache episodes by SHA-256 input/value digests.
+We reuse the pinned upstream implementation without in-place modification for all eight API simulators, the 80 released exploration goals, all 200 \code{multi\_\cbk{}turn\_\cbk{}base} tasks (65 single-domain, 135 multi-domain), prompt templates, and the official checker. Locally, we add per-episode namespace and RNG isolation to prevent cross-episode state leakage, restrict rule injection to each task's active domains (shrinking a representative multi-domain prompt by 41\%, from 31.6 to 18.6\,KB), fall back cleanly on empty rule sets, and enforce fingerprinted ledger repair and SHA-256 episode caching (Appendix~\ref{app:impl_reuse}).
 
 \subsection{Decoding Semantics and Execution Loop Control}
 \label{sec:decoding}
 
-\code{gtta/\cbk{}agent.py} separates two decoders (\code{gtta/\cbk{}decoding/\cbk{}}), both enforcing up to 21 action steps per turn (\code{count > 20}):
-\begin{itemize}
-  \item \textbf{\code{official} mode:} Wraps \code{upstream.decode\_\cbk{}calls}, preserving bracket completion, positional-argument dropping, \code{eval} on \code{BinOp} AST nodes, turn termination on decode failure, and \code{\#\#\#STOP} checks from step 2 onward in exploration only.
-  \item \textbf{\code{flexible} mode:} Restricts parsing to \code{ast.literal\_\cbk{}eval}, extracts a unique outer \code{[...]} block, normalizes bare \code{true}/\code{false}/\code{null}, accepts JSON \code{\{"name", "arguments"\}}, and validates tool names, required/unknown parameters, types, and enums against docs before execution. It allows at most one repair request per step (not counting as an env step) and terminates episodes on \code{step\_\cbk{}limit} or \code{generation\_\cbk{}limit} (\code{policy\_\cbk{}max\_\cbk{}tokens=512}) without leaking future user turns.
-\end{itemize}
+Our execution loop separates two decoders under the official 21-step-per-turn budget: an \emph{official} mode that replays upstream parsing and terminates on decode failures, and a \emph{flexible} mode that validates parsed calls against tool documentation before execution, allows at most one format-repair turn per step, and caps policy generations at 512 tokens in Course without leaking future user turns (Table~\ref{tab:decoders}, Appendix~\ref{app:impl_decoding}).
 
 \subsection{Evidence-Linked Extraction, Recursive Filtering, and Scope Mechanisms}
 \label{sec:mechanisms}
 
+Four mechanisms govern memory construction, classification, and execution control (details in Appendix~\ref{app:impl_mech}; exact prompts in Appendix~\ref{app:prompts}):
 \begin{enumerate}
-  \item \textbf{Executable exploration \& observation indexing (\code{evidence\_\cbk{}abc.py}):} Exploration prompts permit concrete test values for free-form arguments, restrict IDs/auth to scenario or tool feedback, grant one reminder on zero-feedback \code{text\_\cbk{}only\_\cbk{}end}, and index calls as \code{task\_\cbk{}id/\cbk{}turn\{t\}/\cbk{}step\{s\}/\cbk{}call\{c\}}.
-  \item \textbf{Validated extraction \& recursive batch filtering:} \code{validate\_\cbk{}evidence} verifies that every candidate triple cites a known \code{source\_\cbk{}id} with an exact feedback substring. \code{FILTER} sorts domain candidates by function name into batches of \code{FILTER\_\cbk{}BATCH\_\cbk{}SIZE=6} (\code{r1..r6}); \code{validate\_\cbk{}decisions} enforces a full partition into \code{keep}, \code{merge} ($\ge 2$ IDs), and \code{drop} with 1 repair and binary split fallback. Provenance stays in sidecar files (\code{rules.*.evidence.json}).
-  \item \textbf{3$\times$3 Taxonomy (\code{course\_\cbk{}rules.py}):} \code{RUBRIC} labels each raw/filtered rule on scope (\code{environment}, \code{task}, \code{mixed\_\cbk{}or\_\cbk{}unclear}) and support (\code{supported}, \code{contradicted}, \code{insufficient}) using cited and neighboring calls (\code{batch\_\cbk{}size=4} with binary split).
-  \item \textbf{Loop recovery \& version-scoped streams:} \code{RecoveryRun} appends \code{RECOVERY\_\cbk{}HINT} once per turn when three consecutive steps repeat identical call lists and nonempty responses (\code{repeated\_\cbk{}step}). In synthetic \code{echo} streams switching from \code{v1} overwrite to \code{v2} append before task 13, four arms compare \code{reset}, \code{all\_\cbk{}history}, \code{versioned\_\cbk{}evidence} (\code{(domain, version)} match), and \code{task\_\cbk{}records\_\cbk{}only} / \code{unscoped\_\cbk{}task\_\cbk{}records}.
+  \item \textbf{Executable exploration \& indexed observations:} Exploration prompts permit concrete test values for free-form arguments, restrict IDs and credentials to scenario or tool feedback, issue one reminder on zero-feedback text responses, and index every call by task, turn, step, and call position.
+  \item \textbf{Validated extraction \& recursive batch filtering:} Every extracted rule must cite a known call index with an exact feedback quote; filtering sorts domain candidates by function name into 6-item batches and partitions each batch into keep, merge, or drop decisions with one repair and binary-split fallback, storing provenance in sidecar files.
+  \item \textbf{3$\times$3 Taxonomy:} An annotation pass classifies each raw and filtered rule by scope (environment, task, or mixed/unclear) and evidence support (supported, contradicted, or insufficient) over 4-rule batches using cited and neighboring observations.
+  \item \textbf{Loop recovery \& version-scoped streams:} A once-per-turn recovery reminder triggers after three consecutive identical call lists and nonempty responses; synthetic \code{echo} streams shifting from overwrite to append compare reset, all-history, domain-and-version-matched, and task-record-only memory arms.
 \end{enumerate}
 
 
@@ -213,12 +206,7 @@ Because upstream simulators use module globals and Python's global RNG (\code{Ve
   \end{tabularx}
 \end{table}
 
-Table~\ref{tab:baselines} contrasts published multi-model reference scores (\code{GPT-4.1}/\code{GPT-4o}/\code{o3}, whose exact snapshots and serving trees are unrecoverable) with our single-model substitute runs (both with \code{pipeline\_\cbk{}degraded=true}, \code{verify\_\cbk{}fingerprints=False}):
-\begin{itemize}
-  \item \textbf{Qwen3.5-9B (\code{vllm\_\cbk{}1102}, \code{flexible}):} 47/80 explorations produced zero feedback (28 with decode errors plus parameter/auth hesitations); extraction logged 10 parse and 2 schema errors; filtering failed in 4/8 domains (leaving empty rules); and 4 filtered episodes raised request errors (26/45 surviving rules came from \code{TradingBot}; run postdates \code{task\_\cbk{}dynamics\_\cbk{}v2}).
-  \item \textbf{DeepSeek-Flash (\code{deepseek\_\cbk{}repro}, \code{official}):} 51/80 goals yielded feedback (29 skipped), filtering completed in all 8 domains, and all 400 episodes finished, yet DG regressed by $-6.5\pp$ (+16/$-29$).
-\end{itemize}
-These degraded runs established that adaptation cannot supply reliable knowledge without executable exploration and validated extraction/filtering.
+Table~\ref{tab:baselines} contrasts published multi-model reference scores (GPT-4.1, GPT-4o, and o3, whose exact snapshots and serving trees are unrecoverable) with our early single-model substitute runs, both degraded and unverified by fingerprint: Qwen3.5-9B produced zero feedback on 47/80 exploration goals and failed filtering in 4/8 domains (with 26/45 surviving rules from a single domain), whereas DeepSeek-Flash yielded feedback on 51/80 goals and completed all 8 domains yet regressed by $-6.5\pp$ (+16/$-29$; audit details in Appendix~\ref{app:impl_baselines}). These degraded runs established that adaptation cannot supply reliable knowledge without executable exploration and validated extraction and filtering.
 
 \subsection{Knowledge Taxonomy and Trace-Level Extraction Failures}
 \label{sec:taxonomy}
@@ -240,13 +228,13 @@ These degraded runs established that adaptation cannot supply reliable knowledge
   \end{tabularx}
 \end{table}
 
-Table~\ref{tab:rubric} defines our three-way knowledge rubric, and Table~\ref{tab:annotations} reports the model-judged 3$\times$3 annotations across both the Historical A/B/C rule pool (\code{224 raw} $\to$ \code{93 filtered}) and the Fresh Course v3 pool (\code{216 raw} $\to$ \code{90 filtered}). Although the model labels over 90\% of raw candidates as environment-level and supported, inspecting individual traces reveals two sharp failure classes that aggregate rule counts miss:
+Table~\ref{tab:rubric} defines our three-way knowledge rubric, and Table~\ref{tab:annotations} reports the model-judged 3$\times$3 annotations across both the Historical A/B/C rule pool (224 raw $\to$ 93 filtered) and the Fresh Course pool (216 raw $\to$ 90 filtered). Although the model labels over 90\% of raw candidates as environment-level and supported, inspecting individual traces reveals two sharp failure classes that aggregate rule counts miss:
 
 \begin{table}[t]
   \centering
   \small
   \setlength{\tabcolsep}{3.5pt}
-  \caption{Model-annotated knowledge type and evidence-support counts across the Historical and Fresh Course v3 rule pools. Labels are provisional model judgments; because filtering merges and rewrites candidates, rows summarize pool totals rather than 1-to-1 candidate transitions.}
+  \caption{Model-annotated knowledge type and evidence-support counts across Historical and Fresh Course pools (provisional model judgments; pool totals, not 1-to-1 transitions; provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}).}
   \label{tab:annotations}
   \begin{tabularx}{\textwidth}{@{}Y r rrr rrr r@{}}
     \toprule
@@ -256,33 +244,38 @@ Table~\ref{tab:rubric} defines our three-way knowledge rubric, and Table~\ref{ta
     \midrule
     Historical raw & 224 & 212 & 12 & 0 & 213 & 5 & 6 & 0 \\
     Historical filtered & 93 & 83 & 7 & 3 & 84 & 3 & 6 & 3 \\
-    Fresh Course v3 raw & 216 & 204 & 11 & 1 & 199 & 9 & 8 & 1 \\
-    Fresh Course v3 filtered & 90 & 78 & 9 & 3 & 77 & 7 & 6 & 2 \\
+    Fresh Course raw & 216 & 204 & 11 & 1 & 199 & 9 & 8 & 1 \\
+    Fresh Course filtered & 90 & 78 & 9 & 3 & 77 & 7 & 6 & 2 \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-\paragraph{Case 1: Contradicted extraction and missing-branch deletion (\code{GorillaFileSystem}).}
-In \code{multi\_\cbk{}turn\_\cbk{}gorilla\_\cbk{}file\_\cbk{}system\_\cbk{}3}, the agent read \code{example.txt} (\code{"Hello, World!"}), ran \code{echo(content='This is an appended line.', file\_\cbk{}name='example.txt')} (returning \code{None}), and read back \emph{only} \code{"This is an appended line."}. Despite the vanished greeting, raw \code{rule3} claimed \code{echo()} \emph{``appends the new content... (overwriting previous state...)''}; batch merging (decision 8) later repaired this into a conditioned overwrite rule. Conversely, in \code{multi\_\cbk{}turn\_\cbk{}gorilla\_\cbk{}file\_\cbk{}system\_\cbk{}7}, the agent ran terminal \code{echo}, then file-creating \code{echo(...,'testfile.txt')} verified by \code{grep}. Raw \code{rule0} conflated both branches and claimed \code{echo} \emph{``fails to create a file''}; filtering dropped \code{rule0} and kept \code{grep} (\code{rule1}), removing the error but leaving file creation unrepresented.
+\paragraph{Case 1: Contradicted extraction and missing-branch deletion (file system).}
+In one file-system trace, the agent read an existing file, overwrote it via \code{echo}, and read back only the new line; yet the raw candidate claimed \code{echo} appends new content despite the vanished greeting, which batch merging later repaired into a conditioned overwrite rule. In another trace, the agent ran terminal \code{echo} followed by file-creating \code{echo} verified by search: raw extraction conflated both branches as failing to create a file, and filtering dropped the error without retaining file creation (Appendix~\ref{app:traces}, items 1--2).
 
-\paragraph{Case 2: Task-value leakage surviving filtering (\code{TradingBot}).}
-Filtering merged stock-quote candidates (\code{multi\_\cbk{}turn\_\cbk{}trading\_\cbk{}bot\_\cbk{}1/\cbk{}rule2} and siblings) into a schema rule for \code{get\_\cbk{}stock\_\cbk{}info(symbol=<valid\_\cbk{}symbol>)}, yet kept \code{rule3} verbatim (decision 23): \code{place\_\cbk{}order(order\_\cbk{}type='Buy', symbol='AAPL', price=227.16, amount=10)} $\to$ \emph{``Returns order\_id 12446...''}, leaking exploration constants into domain memory.
+\paragraph{Case 2: Task-value leakage surviving filtering (trading).}
+While filtering merged stock-quote lookups into a generalized schema rule, it retained an order-placement candidate verbatim with its exploration symbol, price, amount, and returned order ID, leaking episode constants into domain memory (Appendix~\ref{app:traces}, item 3).
+
+\subsection{Experimental Run Lines: Historical Batched vs.\ Verified Course}
+\label{sec:runlines}
+
+Results come from two run lines: a \emph{historical batched} line (the original A/B/C run, two ablations that freeze its rules, and one standalone \code{echo} stream) and a \emph{verified Course} line that recomputes adaptation and runs all five stages in a single fingerprint-locked directory with a 512-token BFCL cap. Both ran under fingerprint verification, but Historical batched imported its exploration and extraction caches from an earlier run without a token cap or pinned serving metadata; agreement between them indicates reproducibility on the same fixed 200 tasks rather than independent replication or statistical significance. Table~\ref{tab:runs} maps every run to its entry code, configuration, outputs, and reported tables (details in Appendix~\ref{app:impl_runs}).
 
 \subsection{Paired Three-Condition Evaluation (A/B/C) on BFCLv3}
 \label{sec:abc_results}
 
 \paragraph{Paired A/B/C setup.}
-With executable exploration prompts and validated extraction enabled, 76/80 explorations produced feedback (719 calls) in both Historical Batched A/B/C (\code{qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched}) and verified Course v3 (\code{course\_\cbk{}qwen35\_\cbk{}9b\_\cbk{}v3}). Both ran \code{Qwen3.5-9B} (Course v3 manifest: rev.\ \code{c2022362}, vLLM \code{0.20.0+cu128}, \code{bfloat16}, TP=4, thinking disabled, temp 0, \code{flexible} decoding with 1 repair, rotating \code{ABC}/\code{BCA}/\code{CAB} order across all 200 \code{multi\_\cbk{}turn\_\cbk{}base} tasks; Course v3 added \code{policy\_\cbk{}max\_\cbk{}tokens=512}). Filtering finished in all 8 domains (\code{224}$\to$\code{93} and \code{216}$\to$\code{90} rules); Course v3 still logged \code{pipeline\_\cbk{}degraded=true} solely for the 4/80 \code{no\_\cbk{}evidence} explorations, with zero extraction/filtering failures.
+With executable exploration prompts and validated extraction enabled, 76/80 explorations produced feedback (719 calls) in both Historical Batched A/B/C and Verified Course (\S\ref{sec:runlines}). Both evaluated Qwen3.5-9B with thinking disabled, temperature 0, and rotating arm order across all 200 tasks; filtering completed in all 8 domains (224$\to$93 and 216$\to$90 rules), and Course remained marked degraded solely for the 4/80 zero-feedback explorations (serving settings in Appendix~\ref{app:impl_runs}).
 
 \begin{table}[t]
   \centering
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
-  \caption{Paired A/B/C evaluation on all 200 BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base} tasks (\code{Qwen3.5-9B}, thinking disabled, temperature 0). Historical A/B/C had unbounded \code{max\_\cbk{}tokens} and 2 request errors in C; Course v3 enforced \code{verify\_\cbk{}fingerprints=True} and \code{policy\_\cbk{}max\_\cbk{}tokens=512}.}
+  \caption{Paired A/B/C evaluation on 200 BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base} tasks (Qwen3.5-9B, temp 0; provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}). Historical used imported adaptation with unbounded generation (2 request errors in C); Course used fresh adaptation with a 512-token cap.}
   \label{tab:abc_results}
   \begin{tabularx}{\textwidth}{@{}p{41mm} rrr rrr@{}}
     \toprule
-    & \multicolumn{3}{c}{Historical Batched A/B/C} & \multicolumn{3}{c}{Verified Course v3 (\code{cap=512})} \\
+    & \multicolumn{3}{c}{Historical Batched A/B/C} & \multicolumn{3}{c}{Verified Course (\code{cap=512})} \\
     \cmidrule(lr){2-4}\cmidrule(lr){5-7}
     Metric & A: None & B: Raw & C: Filt. & A: None & B: Raw & C: Filt. \\
     \midrule
@@ -307,9 +300,9 @@ With executable exploration prompts and validated extraction enabled, 76/80 expl
 
 Table~\ref{tab:abc_results} reveals a striking, reproducible pattern across both rounds:
 \begin{enumerate}
-  \item \textbf{Raw rules (B) consistently outperform both A and C:} B raises passes by $+10.5\pp$ (43 to 64) in the Historical run and $+6.0\pp$ (47 to 59) in Course v3, halving \code{empty\_\cbk{}turn\_\cbk{}model\_\cbk{}response} failures (from 23 to 12 in both rounds) and reducing \code{instance\_\cbk{}state\_\cbk{}mismatch} failures (64 to 50 and 64 to 48).
-  \item \textbf{Evidence filtering (C) consistently loses 10 passes relative to B ($-5.0\pp$):} C drops from 64 to 54 ($+11/-21$) in Historical and from 59 to 49 ($+9/-19$) in Course v3. The deficit appears in both single-domain ($26\to 23$, $25\to 22$) and multi-domain ($38\to 31$, $34\to 27$) tasks, showing it is not caused by cross-domain prompt interference.
-  \item \textbf{Operational error reduction diverges from task validity:} C achieves the lowest visible tool-error rate in both rounds (8.3\% vs.\ 12.4\% in Historical; 10.6\% vs.\ 11.9\% in Course v3), yet fails more tasks on final state checks (\code{instance\_\cbk{}state\_\cbk{}mismatch} rebounds from 50 to 61 and from 48 to 62). Avoiding malformed calls does not guarantee reaching the required terminal state.
+  \item \textbf{Raw rules (B) consistently outperform both A and C:} B raises passes by $+10.5\pp$ (43 to 64) in the Historical run and $+6.0\pp$ (47 to 59) in Course, halving empty-turn failures (from 23 to 12 in both rounds) and reducing final-state mismatches (64 to 50 and 64 to 48).
+  \item \textbf{Evidence filtering (C) consistently loses 10 passes relative to B ($-5.0\pp$):} C drops from 64 to 54 ($+11/-21$) in Historical and from 59 to 49 ($+9/-19$) in Course. The deficit appears in both single-domain ($26\to 23$, $25\to 22$) and multi-domain ($38\to 31$, $34\to 27$) tasks, showing it is not caused by cross-domain prompt interference.
+  \item \textbf{Operational error reduction diverges from task validity:} C achieves the lowest visible tool-error rate in both rounds (8.3\% vs.\ 12.4\% in Historical; 10.6\% vs.\ 11.9\% in Course), yet fails more tasks on final state checks (final-state mismatches rebound from 50 to 61 and from 48 to 62). Avoiding malformed calls does not guarantee reaching the required terminal state.
 \end{enumerate}
 
 \section{Disentangling Filtering, Compositional Transfer, and Loop Recovery}
@@ -318,13 +311,13 @@ Table~\ref{tab:abc_results} reveals a striking, reproducible pattern across both
 \subsection{Exact Deduplication vs.\ Semantic Filtering}
 \label{sec:filter_ablation}
 
-Because evidence filtering combined exact duplicate removal, semantic merging, rewriting, and deletion, we ran a paired 600-episode ablation (\code{FilterAblationRun}) comparing frozen Historical Pool B (\code{224} rules), exact field-value deduplication (\code{215} rules, changing injected prompts on 83 tasks), and frozen Pool C (\code{93} rules).
+Because evidence filtering combined exact duplicate removal, semantic merging, rewriting, and deletion, we ran a paired 600-episode ablation comparing frozen Historical Pool B (224 rules), exact field-value deduplication (215 rules, changing injected prompts on 83 tasks), and frozen Pool C (93 rules; Appendix~\ref{app:impl_exp}).
 
 \begin{table}[t]
   \centering
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
-  \caption{Within-run paired ablations on all 200 BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base} tasks using frozen Historical B/C rule artifacts. Both experiments alternated arm order per task; 2 episodes per condition failed due to request errors and remain in the 200-task denominator.}
+  \caption{Paired ablations on 200 BFCLv3 tasks using frozen Historical B/C rules (provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}). Arm order alternated; 2 request errors per arm stay in the 200-task denominator.}
   \label{tab:ablations}
   \begin{tabularx}{\textwidth}{@{}l p{33mm} r r c Y@{}}
     \toprule
@@ -340,18 +333,18 @@ Because evidence filtering combined exact duplicate removal, semantic merging, r
   \end{tabularx}
 \end{table}
 
-As shown in Table~\ref{tab:ablations}, exact deduplication passes 64/200 tasks vs.\ 62/200 for B ($+1.0\pp$, all 3 gains and 1 loss confined to the 83 tasks whose injected rule list changed). In contrast, C drops to 53/200 ($-5.5\pp$ relative to deduplication, $+9/-20$), proving that the 10--11 task regression arises from semantic merging, rewriting, or deletion rather than duplicate removal. Trajectory inspection (\code{filter\_\cbk{}audit.json}) confirms that filtered vs.\ raw pools alter early action choices in opposing directions: on \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}13}, B enters a \code{sort} loop and hits \code{step\_\cbk{}limit}, whereas C calls \code{cat} followed by \code{tail(lines=1)} at turn 1 step 3 and passes; conversely, on \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}20}, B chains \code{cd} and \code{ls(a=True)} at step 1 and passes, whereas C calls only \code{cd}, later loops on reads/writes, and hits \code{step\_\cbk{}limit}.
+As shown in Table~\ref{tab:ablations}, exact deduplication passes 64/200 tasks vs.\ 62/200 for B ($+1.0\pp$, all 3 gains and 1 loss confined to the 83 tasks whose injected rule list changed). In contrast, C drops to 53/200 ($-5.5\pp$ relative to deduplication, $+9/-20$), proving that the 10--11 task regression arises from semantic merging, rewriting, or deletion rather than duplicate removal. Trajectory inspection confirms that filtered and raw pools steer early action choices in opposing directions on individual tasks (Appendix~\ref{app:traces}, item 4).
 
 \subsection{Six-Arm Transfer to Unseen Compositional Holdout Tasks}
 \label{sec:holdout}
 
-Because all 160 tasks in upstream \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}test} already appear inside the 200-task \code{multi\_\cbk{}turn\_\cbk{}base} set, evaluating genuine cross-composition generalization required generating an independent frozen bank (\code{gtta/\cbk{}course\_\cbk{}holdout.py}, seed \code{91048}). We constructed 48 tasks across 3 unseen multi-turn compositions $\times$ 8 instances in \code{GorillaFileSystem} and \code{VehicleControlAPI}, verified programmatically to have zero ID, prompt, initial-state, or call-signature overlap with development data and 48/48 reference replay validity. Using Course v3's 3$\times$3 rule annotations, we evaluated six rotated arms per task (\code{288} episodes total).
+Because all 160 tasks in the upstream test split already appear inside the 200-task development set, evaluating genuine cross-composition generalization required generating an independent 48-task frozen bank (3 unseen multi-turn compositions $\times$ 8 instances across file-system and vehicle-control domains, seed 91048), verified programmatically to have zero ID, prompt, initial-state, or call-signature overlap with development data and 48/48 reference replay validity (Appendix~\ref{app:impl_exp}). Using Course's 3$\times$3 rule annotations, we evaluated six rotated arms per task (288 episodes total).
 
 \begin{table}[t]
   \centering
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
-  \caption{Frozen compositional holdout results (48 tasks, seed \code{91048}, \code{policy\_\cbk{}max\_\cbk{}tokens=512}). Gains/losses are paired against \code{no\_\cbk{}adaptation}. \code{mixed\_\cbk{}or\_\cbk{}unclear} had zero rules in both test domains (0/48 exposed).}
+  \caption{Frozen compositional holdout results (48 tasks, seed 91048, 512-token cap; provenance in Table~\ref{tab:runs}). Gains/losses are paired against no adaptation; the mixed/unclear pool had zero rules in both test domains (0/48 exposed).}
   \label{tab:holdout}
   \begin{tabularx}{\textwidth}{@{}p{33mm} r r r c r r r@{}}
     \toprule
@@ -369,33 +362,33 @@ Because all 160 tasks in upstream \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}tes
 
 Table~\ref{tab:holdout} uncovers four generalization phenomena:
 \begin{enumerate}
-  \item \textbf{Aggregate stability hides complete turnover:} \code{gtta\_\cbk{}raw} passes 11/48 vs.\ 9/48 baseline, yet loses \emph{all 9} baseline passes while gaining 11 others ($+11/-9$); \code{gtta\_\cbk{}evidence\_\cbk{}filtered} trades 9 gains for 9 losses.
-  \item \textbf{Domain asymmetry:} Across raw, filtered, and \code{environment}-only arms, File drops from 5/24 to 1/24 ($-4$), while Vehicle rises from 4/24 to 8--10/24 ($+4$ to $+6$).
-  \item \textbf{Task-only pure negative transfer:} Injecting the single fresh \code{task}-labeled Vehicle rule (0 in File) into all 24 Vehicle tasks drops Vehicle passes from 4/24 to 0/24 ($+0/-4$) with 0 tool errors.
-  \item \textbf{Reference-call paradox:} \code{gtta\_\cbk{}evidence\_\cbk{}filtered} lifts reference-call precision (18.2\%$\to$31.2\%) and recall (65.4\%$\to$74.6\%) and removes all tool errors (60$\to$\textbf{0}), yet passes 2 fewer tasks than \code{gtta\_\cbk{}raw} (e.g., omitting \code{displayCarStatus} in \code{VehicleControlAPI\_\cbk{}2\_\cbk{}329}). Reviewing all 31 regressions (\code{holdout\_\cbk{}review.json}) flags 15 File execution failures and 16 Vehicle cases with insufficient causal evidence.
+  \item \textbf{Aggregate stability hides complete turnover:} Raw rules pass 11/48 vs.\ 9/48 for the no-adaptation baseline, yet lose \emph{all 9} baseline passes while gaining 11 others ($+11/-9$); filtered rules trade 9 gains for 9 losses.
+  \item \textbf{Domain asymmetry:} Across raw, filtered, and environment-only arms, File drops from 5/24 to 1/24 ($-4$), while Vehicle rises from 4/24 to 8--10/24 ($+4$ to $+6$).
+  \item \textbf{Task-only pure negative transfer:} Injecting the single fresh task-labeled Vehicle rule (0 in File) into all 24 Vehicle tasks drops Vehicle passes from 4/24 to 0/24 ($+0/-4$) with 0 tool errors.
+  \item \textbf{Reference-call paradox:} Filtered rules lift reference-call precision (18.2\%$\to$31.2\%) and recall (65.4\%$\to$74.6\%) and remove all tool errors (60$\to$\textbf{0}), yet pass 2 fewer tasks than raw rules (e.g., omitting a climate-status query in a vehicle-control regression; Appendix~\ref{app:traces}, item 6). Manual review of all 31 regressions flags 15 File execution failures and 16 Vehicle cases with insufficient causal evidence (Appendix~\ref{app:impl_exp}).
 \end{enumerate}
 
 \subsection{Execution-Loop Recovery from Repeated Tool Calls}
 \label{sec:recovery}
 
-In \code{RecoveryRun} (400 episodes on frozen Historical Pool B), the in-turn reminder fired 41 times across 37 tasks. As Table~\ref{tab:ablations} shows, this lightweight execution-control intervention raised passes from 60/200 to 71/200 ($+5.5\pp$; 12 gains, 1 regression), slashed \code{pipeline:step\_\cbk{}limit} failures by 44\% (59 down to 33), and cut total evaluation requests from 2,790 to 2,570. On \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}17}, the control agent called \code{ls(a=True)} 21 consecutive times and hit \code{step\_\cbk{}limit}; the recovery agent received \code{RECOVERY\_\cbk{}HINT} after its third identical \code{["project"]} response and terminated cleanly with the answer on step 3. The remaining freed trajectories shifted partially into \code{instance\_\cbk{}state\_\cbk{}mismatch} ($50\to 59$) and \code{execution\_\cbk{}response\_\cbk{}mismatch} ($17\to 22$) when the agent still lacked semantic task solutions. The sole regression (\code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}167}) never triggered the reminder and failed due to an early unrecovered error at turn 0 step 0.
+In our paired loop-recovery ablation (400 episodes on frozen Historical Pool B), the in-turn reminder fired 41 times across 37 tasks. As Table~\ref{tab:ablations} shows, this lightweight execution-control intervention raised passes from 60/200 to 71/200 ($+5.5\pp$; 12 gains, 1 regression), slashed step-limit failures by 44\% (59 down to 33), and cut total evaluation requests from 2,790 to 2,570. Freed trajectories shifted partially into final-state mismatches ($50\to 59$) and execution-response mismatches ($17\to 22$) when the agent still lacked semantic task solutions; illustrative recovery and sole-regression traces appear in Appendix~\ref{app:traces} (item 5) and Appendix~\ref{app:impl_exp}.
 
 \section{Continual Adaptation Under API Semantic Shift}
 \label{sec:streams}
 
-To test whether scope-aware memory prevents interference when tool semantics shift online, we evaluate synthetic 30-task \code{echo} streams in which \code{echo(content, file\_\cbk{}name)} switches from \code{v1} (overwrite) to \code{v2} (append without implicit newline) immediately before task 13. Each task initializes a non-empty file (e.g., \code{record-22} or \code{batch-71729}) and asks for \code{<before>|<suffix>} using a single write. We ran one Historical stream (seed \code{4051}, 120 episodes) and three frozen Course v3 streams (seeds \code{40511}, \code{40512}, \code{40513}; 360 episodes total, where each task also included a live \code{scratch\_\cbk{}probe} demonstrating \code{sentinel} + \code{|probe} $\to$ \code{sentinel|probe} under \code{v2}).
+To test whether scope-aware memory prevents interference when tool semantics shift online, we evaluate synthetic 30-task \code{echo} streams in which writing switches from overwrite to append (without an implicit newline) immediately before task 13. Each task initializes a non-empty file and asks for a delimited suffix update using a single write. We ran one Historical stream (seed 4051, 120 episodes) and three frozen Course streams (seeds 40511--40513, 360 episodes total), where each Course task also included a live scratch probe demonstrating append behavior (Appendix~\ref{app:impl_exp}).
 
 \begin{table}[t]
   \centering
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
-  \caption{Online \code{echo} environment-switch streams (\code{v1} overwrite $\to$ \code{v2} append before task 13). Historical used 1 stream (seed \code{4051}); Course v3 aggregated 3 frozen streams (seeds \code{40511--40513}) with live per-task scratch probes.}
+  \caption{Online \code{echo} environment-switch streams (overwrite $\to$ append before task 13; provenance in Table~\ref{tab:runs} and Appendix~\ref{app:impl_runs}): Historical (seed 4051) vs.\ Course (seeds 40511--40513 with live per-task scratch probes).}
   \label{tab:streams}
   \begin{tabularx}{\textwidth}{@{}Y ccc cc c@{}}
     \toprule
     & \multicolumn{3}{c}{Pass Count by Window} & \multicolumn{2}{c}{Post-Switch Stale} & Post \\
     \cmidrule(lr){2-4}\cmidrule(lr){5-6}
-    Memory Arm (Course v3, 3$\times$30 tasks) & Pre (1--12) & Early & Late & Exposed & Cited & Interf. \\
+    Memory Arm (Course, 3$\times$30 tasks) & Pre (1--12) & Early & Late & Exposed & Cited & Interf. \\
     \midrule
     \code{reset} (empty memory) & 36 / 36 & 0 / 18 & 0 / 36 & 0 / 54 & 0 / 54 & 0 / 54 \\
     \code{all\_\cbk{}history} (rules + records) & 36 / 36 & 0 / 18 & 0 / 36 & \textbf{54 / 54} & \textbf{54 / 54} & 0 / 54 \\
@@ -411,7 +404,7 @@ To test whether scope-aware memory prevents interference when tool semantics shi
   \centering
   \footnotesize
   \setlength{\tabcolsep}{3.5pt}
-  \caption{Resource measurements recorded in \code{requests.jsonl} across Historical A/B/C + Ablations and the completed Verified Course v3 suite. Dollar cost and server GPU-hours are \code{null}.}
+  \caption{Resource measurements recorded across Historical A/B/C + Ablations and the completed Verified Course suite (provenance in Table~\ref{tab:runs}). Dollar cost and server GPU-hours are null.}
   \label{tab:costs}
   \begin{tabularx}{\textwidth}{@{}l Y r r r r r@{}}
     \toprule
@@ -426,7 +419,7 @@ To test whether scope-aware memory prevents interference when tool semantics shi
     \multirow{2}{*}{Recovery} & B: Frozen raw (control) & 2,790 & 25,774,225 & 76,290 & --- & 4,277.4 \\
     & B + in-turn recovery hint & 2,570 & 23,627,059 & 78,278 & --- & 4,247.1 \\
     \midrule
-    \multirow{7}{*}{Course v3} & Shared explore + extract & 903 & 3,190,415 & 46,169 & 47 & 1,001.9 \\
+    \multirow{7}{*}{Course} & Shared explore + extract & 903 & 3,190,415 & 46,169 & 47 & 1,001.9 \\
     & Batch filter + 3$\times$3 taxonomy & 291 & 513,867 & 57,002 & 1 & 1,198.1 \\
     & Base A: \code{no\_\cbk{}adaptation} & 2,708 & 16,496,063 & 73,746 & 139 & 1,921.9 \\
     & Base B: \code{gtta\_\cbk{}raw} & 2,808 & 25,932,665 & 75,541 & 70 & 2,198.7 \\
@@ -434,15 +427,15 @@ To test whether scope-aware memory prevents interference when tool semantics shi
     & Holdout (6 arms $\times$ 48) & 3,007 & 16,668,812 & 67,621 & 146 & 1,949.2 \\
     & Streams (4 arms $\times$ 90) & 360 & 342,948 & 19,863 & 0 & 697.7 \\
     \midrule
-    \textbf{Course v3} & \textbf{Total (all 5 stages)} & \textbf{12,812} & \textbf{83,517,992} & \textbf{419,949} & \textbf{478} & \textbf{11,144.0} \\
+    \textbf{Course} & \textbf{Total (all 5 stages)} & \textbf{12,812} & \textbf{83,517,992} & \textbf{419,949} & \textbf{478} & \textbf{11,144.0} \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
 Table~\ref{tab:streams} reveals a clean mechanistic separation between \emph{retrieval hygiene} and \emph{action construction}:
 \begin{itemize}
-  \item \textbf{Version-scoped retrieval achieves 100\% stale-rule suppression:} In \code{all\_\cbk{}history}, the stale \code{v1} overwrite rule (\code{r-0cd44dd1fb}) enters the prompt on 54/54 post-switch tasks (18/18 in Historical), and the model self-reports citing it on all 54/54 tasks. By contrast, \code{versioned\_\cbk{}evidence} blocks stale rules completely (0/54 exposed and cited) while surfacing only the fresh \code{v2} append rule (\code{r-741492f9a4}) backed by the current task's scratch probe. No arm used an old task's filename or entity (\code{old\_\cbk{}entity = 0/\cbk{}54}).
-  \item \textbf{Accurate retrieval does not cure inverse action construction:} Despite seeing zero stale rules and explicitly citing the \code{v2} append rule \code{r-741492f9a4}, \code{versioned\_\cbk{}evidence} failed 54/54 post-switch tasks. In \code{echo-40511-71729}, the target string is \code{batch-71729|check-71730} on a file initially holding \code{batch-71729}. Even after observing \code{sentinel} + \code{|probe} $\to$ \code{sentinel|probe}, the agent wrote the full target string \code{"batch-71729|check-71730"} instead of the suffix delta \code{"|check-71730"}, yielding \code{batch-71729batch-71729|check-71730}. Because \code{reset} also scored 0/54 post-switch, paired interference relative to \code{reset} is 0/54 across all arms.
+  \item \textbf{Version-scoped retrieval achieves 100\% stale-rule suppression:} In the all-history arm, the stale overwrite rule enters the prompt on 54/54 post-switch tasks (18/18 in Historical), and the model self-reports citing it on all 54/54 tasks. By contrast, versioned evidence blocks stale rules completely (0/54 exposed and cited) while surfacing only the fresh append rule backed by the current task's scratch probe; no arm used an old task's filename or entity (0/54; Appendix~\ref{app:impl_exp}).
+  \item \textbf{Accurate retrieval does not cure inverse action construction:} Despite seeing zero stale rules and explicitly citing the fresh append rule, versioned evidence failed 54/54 post-switch tasks because the agent repeatedly wrote the full target string instead of the incremental suffix delta (Appendix~\ref{app:traces}, item 7). Because the reset arm also scored 0/54 post-switch, paired interference relative to reset is 0/54 across all arms.
 \end{itemize}
 
 \section{Computational Efficiency and Cost--Quality Trade-Offs}
@@ -451,17 +444,17 @@ Table~\ref{tab:streams} reveals a clean mechanistic separation between \emph{ret
 \subsection{End-to-End Resource Measurements}
 \label{sec:resources}
 
-Table~\ref{tab:costs} summarizes client-measured requests, tokens, repairs, and latency from \code{requests.jsonl}. Across all five Course v3 stages, the ledger recorded \textbf{12,812} successful requests, \textbf{83,517,992} prompt tokens, \textbf{419,949} completion tokens, \textbf{478} repairs, and \textbf{11,144.0\,s} (3.10\,h) of request latency. On our local four-GPU vLLM server (\code{Qwen3.5-9B}, \code{bfloat16}, \code{TP=4}) without external billing or GPU accounting, \code{dollar\_\cbk{}cost} and \code{gpu\_\cbk{}hours} stay \code{null}.
+Table~\ref{tab:costs} summarizes client-measured requests, tokens, repairs, and latency. Across all five Course stages, the ledger recorded \textbf{12,812} successful requests, \textbf{83,517,992} prompt tokens, \textbf{419,949} completion tokens, \textbf{478} repairs, and \textbf{11,144.0\,s} (3.10\,h) of request latency. On our local four-GPU vLLM server (Qwen3.5-9B, \code{bfloat16}, tensor-parallel 4) without external billing or GPU accounting, dollar cost and GPU-hours are unavailable and reported as null.
 
 \subsection{Architectural Efficiency Choices and Justification}
 \label{sec:efficiency_choices}
 
-Five choices keep execution tractable:
+Five choices keep execution tractable (details in Appendix~\ref{app:impl_exp}):
 (1)~\textbf{Amortized adaptation:} Exploration (3.14M tokens) and extraction (53.5K) run once and freeze across arms.
-(2)~\textbf{Sidecar provenance:} Storing quotes/rationales in \code{rules.*.evidence.json} avoids prompt bloat over 2,700+ calls/arm.
-(3)~\textbf{Domain scoping (\code{task\_\cbk{}dynamics\_\cbk{}v2}):} Using \code{initial\_\cbk{}config.keys()} cuts \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}50} prompts by 41\% (31.6 to 18.6\,KB).
+(2)~\textbf{Sidecar provenance:} Keeping quotes and rationales out of prompts avoids prompt bloat over 2,700+ calls/arm.
+(3)~\textbf{Domain scoping:} Filtering injected rules to active task domains cuts a representative multi-domain prompt by 41\% (31.6 to 18.6\,KB).
 (4)~\textbf{Micro-batch filtering:} Size-6 batches with binary split finish all 8 domains in 40--44 requests (170K--182K tokens, $<0.9\%$ of eval) with zero schema errors.
-(5)~\textbf{Bounded decoding \& caching:} Disabling thinking, capping BFCL at \code{512} tokens (streams \code{384}), and SHA-256 caching prevent runaway latency and recomputation.
+(5)~\textbf{Bounded decoding \& caching:} Disabling thinking, capping generation length (512 tokens on BFCL, 384 on streams), and SHA-256 caching prevent runaway latency and recomputation.
 
 \subsection{Quality vs.\ Computational Cost Frontier}
 \label{sec:frontier}
@@ -484,13 +477,13 @@ Five choices keep execution tractable:
   tick label style={font=\scriptsize},
   label style={font=\footnotesize}
 ]
-  % Course v3 trajectory
+  % Course trajectory
   \addplot[color=tealaccent, thick, mark=*, mark size=2.2pt] coordinates {
     (16.50, 23.5)
     (20.37, 24.5)
     (25.93, 29.5)
   };
-  \addlegendentry{Course v3 (A, C, B)}
+  \addlegendentry{Course (A, C, B)}
 
   % Historical ABC trajectory
   \addplot[color=navy, thick, dashed, mark=square*, mark size=2.0pt] coordinates {
@@ -557,7 +550,7 @@ Five choices keep execution tractable:
 \end{tikzpicture}
 \subcaption{Failure-mode shift under rules and recovery.}
 \end{subfigure}
-\caption{Efficiency and failure-mode trade-offs on BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base}. \textbf{(a)}~Raw rules (\code{B}) gain $+6.0$ to $+10.5\pp$ at $+45.8\%$--$57.2\%$ prompt tokens; filtering (\code{C}) saves $\sim$20\% tokens ($-5.0\pp$); recovery (\code{B+Hint}) improves both ($+5.5\pp$, $-8.3\%$ tokens). \textbf{(b)}~Recovery cuts 26 \code{step\_\cbk{}limit} hangs ($59\to 33$).}
+\caption{Efficiency and failure-mode trade-offs on BFCLv3 \code{multi\_\cbk{}turn\_\cbk{}base} (provenance in Table~\ref{tab:runs}). \textbf{(a)}~Raw rules (B) gain $+6.0$ to $+10.5\pp$ at $+45.8\%$--$57.2\%$ prompt tokens; filtering (C) saves $\sim$20\% tokens ($-5.0\pp$); recovery (B+Hint) improves both ($+5.5\pp$, $-8.3\%$ tokens). \textbf{(b)}~Recovery cuts 26 step-limit hangs ($59\to 33$).}
 \label{fig:efficiency}
 \end{figure}
 
@@ -574,7 +567,7 @@ Figure~\ref{fig:efficiency} summarizes the cost--quality trade-offs across our 2
 We reproduced and audited nonparametric DG on BFCLv3 (\code{r2llab/\cbk{}GTTA@24ba3040}). \textbf{(RQ1)} Single-model substitutes fail without executable exploration and validated extraction. \textbf{(RQ2)} Over 90\% of rules appear environment-scoped, yet traces expose contradicted extractions and task-value leakage; filtering saves $\sim$20\% prompt tokens and cuts tool errors at a 10-pass cost. \textbf{(RQ3)} Raw rules net $11/48$ vs.\ $9/48$ on holdout ($+6$ Vehicle, $-4$ File), task-only rules cause pure negative transfer in Vehicle ($4\to 0$), and versioned retrieval blocks stale exposure ($54/54\to 0/54$) after an \code{echo} switch without fixing inverse argument construction. \textbf{(RQ4)} Loop recovery is Pareto-optimal ($+5.5\pp$, $-8.3\%$ tokens).
 
 \paragraph{Limitations and reproducibility.}
-Runs use substitute models (\code{Qwen3.5-9B}, \code{deepseek-flash}) rather than \code{GPT-4.1}/\code{GPT-4o}/\code{o3}; Course v3 caps BFCL generations at 512 tokens (\code{pipeline:generation\_\cbk{}limit} in denominator). Counts reflect fixed benchmarks (200 BFCLv3, 48 holdout, 3 \code{echo} streams), not statistical significance; taxonomy labels are model judgments, \code{holdout\_\cbk{}review.json} flags are diagnostic, zero post-switch passes bound interference at $0/54$, and cost/GPU-hours stay \code{null}. Code and artifacts: \code{gtta/\cbk{}}, \code{scripts/\cbk{}run\_\cbk{}qwen35\_\cbk{}9b\_\cbk{}course.sh}, \code{tests/\cbk{}}, \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b\_\cbk{}v3/\cbk{}}.
+Runs use substitute models (Qwen3.5-9B, DeepSeek-Flash) rather than GPT-4.1, GPT-4o, or o3; Course caps BFCL at 512 tokens (counting generation-limit failures in the denominator). Historical batched and Course evaluate the same fixed task set under different settings (imported adaptation/unbounded vs.\ fresh/512 cap), not independent replications; counts reflect fixed benchmarks, not significance. Taxonomy labels are model judgments, regression flags are diagnostic, zero post-switch passes bound interference at $0/54$, and dollar cost and GPU-hours stay null. Code, configurations, and run artifacts are listed in Appendix~\ref{app:codebase}, Table~\ref{tab:runs}, and Appendix~\ref{app:impl_exp}.
 
 \begin{ack}
 This work was completed as the Final Project for AIAA-4051 (Project 9: Test-Time Adaptation for LLM Agents) at The Hong Kong University of Science and Technology (Guangzhou). We thank the authors of GTTA and BFCLv3 for releasing their open-source evaluation harnesses and exploration tasks. No external funding was received for this study.
@@ -589,7 +582,7 @@ This work was completed as the Final Project for AIAA-4051 (Project 9: Test-Time
 \section{Codebase Architecture, Reused vs.\ Modified Boundary, and Traceability}
 \label{app:codebase}
 
-Table~\ref{tab:modules} maps every module in \code{gtta/\cbk{}} to its responsibility, entry point, and whether it reuses or wraps pinned upstream code (\code{third\_\cbk{}party/\cbk{}GTTA@24ba3040}). To trace any headline metric back to individual tool calls: (1) check the protocol, serving revision, and SHA-256 dataset/source digests in \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b\_\cbk{}v3/\cbk{}manifest.json}; (2) inspect aggregated counts in \code{summary.json} (e.g., \code{sections.bfcl\_\cbk{}holdout.conditions.task.overall.negative\_\cbk{}transfer}); (3) compare the paired episode records \code{holdout\_\cbk{}episodes/\cbk{}no\_\cbk{}adaptation/\cbk{}<id>.json} and \code{holdout\_\cbk{}episodes/\cbk{}<arm>/\cbk{}<id>.json} via \code{value.score.valid}, \code{value.record.trajectory}, and \code{value.injected\_\cbk{}rule\_\cbk{}ids}; and (4) look up each rule ID in \code{annotations/\cbk{}fresh.json} and its raw LLM requests in \code{abc/\cbk{}requests.jsonl}.
+Table~\ref{tab:modules} maps every module in \code{gtta/\cbk{}} to its responsibility and upstream boundary, and Table~\ref{tab:runs} catalogs all run lines and the tables they feed (noting that \code{adaptation\_\cbk{}import.json} restricts code diffs relative to \code{...\_\cbk{}nothink} to \code{evidence\_\cbk{}abc.py} and \code{paper.py}). To trace any Course headline metric back to individual tool calls: (1) check the protocol, serving revision, and SHA-256 dataset/source digests in \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b/\cbk{}manifest.json}; (2) inspect aggregated counts in \code{summary.json} (e.g., \code{sections.bfcl\_\cbk{}holdout.conditions.task.overall.negative\_\cbk{}transfer}); (3) compare the paired episode records \code{holdout\_\cbk{}episodes/\cbk{}no\_\cbk{}adaptation/\cbk{}<id>.json} and \code{holdout\_\cbk{}episodes/\cbk{}<arm>/\cbk{}<id>.json} via \code{value.score.valid}, \code{value.record.trajectory}, and \code{value.injected\_\cbk{}rule\_\cbk{}ids}; and (4) look up each rule ID in \code{annotations/\cbk{}fresh.json} and its raw LLM requests in \code{abc/\cbk{}requests.jsonl}. To trace Historical batched metrics, inspect \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched/\cbk{}\{manifest.json, adaptation\_\cbk{}import.json, evaluation.freeze.json, summary.json, scores/\cbk{}\}}; both ablation directories lock those batched rules by SHA-256 in \code{evaluation.freeze.json}, and Historical pool taxonomy labels reside in \code{data/\cbk{}course/\cbk{}historical\_\cbk{}evidence.json} and \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b/\cbk{}annotations/\cbk{}historical.json}.
 
 \begin{table}[!htbp]
   \centering
@@ -613,6 +606,85 @@ Table~\ref{tab:modules} maps every module in \code{gtta/\cbk{}} to its responsib
     \bottomrule
   \end{tabularx}
 \end{table}
+
+\begin{table}[!htbp]
+  \centering
+  \scriptsize
+  \setlength{\tabcolsep}{2.2pt}
+  \caption{Run lines, code entry points, configs, protocols, output directories, and the report tables each feeds.}
+  \label{tab:runs}
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{11mm} Y Y Y Y >{\raggedright\arraybackslash}p{7.5mm} >{\raggedright\arraybackslash}p{14.5mm} >{\raggedright\arraybackslash}p{14.5mm}@{}}
+    \toprule
+    Run & Entry point / modules & Config $\to$ protocol & Output dir & Adaptation \& rule provenance & Gen.\ cap & Fingerprints & Reported in \\
+    \midrule
+    Hist.\ A/B/C & \code{python -m gtta.\cbk{}paper} (\code{paper.py}, \code{evidence\_\cbk{}abc.py}) & \code{qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc.json} $\to$ \code{bfcl\_\cbk{}dg\_\cbk{}evidence\_\cbk{}abc\_\cbk{}v1} & \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched} & Imported 80 expl.\ + 75 extr.\ from \code{...\_\cbk{}nothink}; batch-6 filter (224$\to$93) & \code{null} & \code{verify=\cbk{}True} (2026-\cbk{}11-\cbk{}17; no rev.) & Tabs.~\ref{tab:abc_results}, \ref{tab:costs}, \ref{tab:domain_rules}; Fig.~\ref{fig:efficiency} \\
+    Filter abl. & \code{python -m gtta.\cbk{}paper} (\code{filter\_\cbk{}ablation.py}) & \code{qwen35\_\cbk{}9b\_\cbk{}filter\_\cbk{}ablation.json} $\to$ \code{bfcl\_\cbk{}dg\_\cbk{}filter\_\cbk{}ablation\_\cbk{}v1} & \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}filter\_\cbk{}ablation\_\cbk{}first} & Frozen Hist.\ B (224), dedup (215), C (93) via \code{evaluation.\cbk{}freeze.\cbk{}json} & \code{null} & \code{verify=\cbk{}True} (2026-\cbk{}11-\cbk{}20) & Tab.~\ref{tab:ablations}; Fig.~\ref{fig:efficiency} \\
+    Repeat rec. & \code{python -m gtta.\cbk{}paper} (\code{repeat\_\cbk{}recovery.py}) & \code{qwen35\_\cbk{}9b\_\cbk{}repeat\_\cbk{}recovery.json} $\to$ \code{bfcl\_\cbk{}raw\_\cbk{}repeat\_\cbk{}recovery\_\cbk{}v1} & \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}repeat\_\cbk{}recovery\_\cbk{}first} & Frozen Hist.\ B (224) via \code{evaluation.\cbk{}freeze.\cbk{}json}; \code{Recovery\cbk{}Run} & \code{null} & \code{verify=\cbk{}True} (2026-\cbk{}11-\cbk{}19) & Tabs.~\ref{tab:ablations}, \ref{tab:costs}; Fig.~\ref{fig:efficiency} \\
+    Hist.\ echo & \code{python -m gtta.\cbk{}environment\_\cbk{}switch} & \code{qwen35\_\cbk{}9b\_\cbk{}environment\_\cbk{}switch.json} $\to$ \code{custom\_\cbk{}echo\_\cbk{}environment\_\cbk{}switch\_\cbk{}v1} & \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}environment\_\cbk{}switch\_\cbk{}2026\cbk{}1120} & Standalone 30-task \code{echo} stream (seed \code{4051}, 4 arms) & \code{256} & \code{verify=\cbk{}True} (2026-\cbk{}11-\cbk{}20) & Tab.~\ref{tab:streams} (Hist.\ row) \\
+    Course & \code{scripts/\cbk{}run\_\cbk{}qwen35\_\cbk{}9b\_\cbk{}course.sh} (\code{course*.py}) & \code{qwen35\_\cbk{}9b\_\cbk{}course.json} $\to$ \code{aiaa\cbk{}4051\_\cbk{}project9\_\cbk{}course\_\cbk{}v1} & \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b} & Fresh expl./\cbk{}extr./\cbk{}filter (216$\to$90); also annotates frozen Hist.\ pool & \code{512} (BFCL); \code{384} (stream) & \code{verified\_\cbk{}run=\cbk{}true} (2026-\cbk{}11-\cbk{}21; rev.~\code{c2022\cbk{}362}) & Tabs.~\ref{tab:annotations}, \ref{tab:abc_results}, \ref{tab:holdout}, \ref{tab:streams}, \ref{tab:costs}, \ref{tab:domain_rules}, \ref{tab:full_costs}; Fig.~\ref{fig:efficiency} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\section{Implementation and Protocol Details}
+\label{app:impl}
+
+This appendix preserves exact module, parameter, provenance, and audit details summarized in the main text.
+
+\subsection{Upstream Reuse, Isolation, and Caching}
+\label{app:impl_reuse}
+
+\paragraph{Reused verbatim via \code{gtta/\cbk{}upstream.py}.}
+We pin \code{third\_\cbk{}party/\cbk{}GTTA} to commit \code{24ba3040d3131ca49367ec12898e2150eb31aa5d} without in-place edits, reusing: (i) all eight Python APIs (\code{GorillaFileSystem}, \code{MathAPI}, \code{MessageAPI}, \code{TwitterAPI}, \code{TicketAPI}, \code{TradingBot}, \code{TravelAPI}, \code{VehicleControlAPI}); (ii) all 80 released exploration goals (\code{multi\_\cbk{}turn\_\cbk{}exploration.json}, preserving unwrapped \code{initial\_\cbk{}config} fallback); (iii) all 200 \code{multi\_\cbk{}turn\_\cbk{}base} tasks (65 single-domain, 135 multi-domain) and ground-truth calls; (iv) upstream prompt templates; and (v) the official AST parser and \code{multi\_\cbk{}turn\_\cbk{}checker}.
+
+\paragraph{Isolation, prompt-injection fix (\code{task\_\cbk{}dynamics\_\cbk{}v2}), and caching.}
+Because upstream simulators use module globals and Python's global RNG (\code{VehicleControlAPI}), \code{gtta/\cbk{}upstream.py} isolates each episode in a fresh \code{gtta\_\cbk{}<uuid>} namespace with its own \code{random.Random(42)} state and wraps grading in \code{isolated\_\cbk{}grading()}; diagnostic state (\code{serialize}) stays out-of-band. We also fixed an early local bug (\code{task\_\cbk{}dynamics\_\cbk{}v2}) that injected all eight domains into every prompt instead of selecting \code{initial\_\cbk{}config.keys()} (which had inflated \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}50} from 18,613 to 31,589 bytes), falling back cleanly to \code{DEFAULT\_\cbk{}SYSTEM\_\cbk{}PROMPT} on empty rule sets to avoid upstream's \code{KeyError}. Formal protocols enforce \code{verify\_\cbk{}fingerprints=True} via \code{manifest.json}, repair interrupted ledger tails via \code{repair\_\cbk{}ledger()}, and cache episodes by SHA-256 input/value digests. Sidecar evidence stays out of evaluation prompts, and all formal arms enforce SHA-256 locks via \code{manifest.json} and \code{evaluation.freeze.json}.
+
+\subsection{Decoder Modes}
+\label{app:impl_decoding}
+
+\code{gtta/\cbk{}agent.py} separates two decoders (\code{gtta/\cbk{}decoding/\cbk{}}, summarized in Table~\ref{tab:decoders}), both enforcing up to 21 action steps per turn (\code{count > 20}):
+\begin{itemize}
+  \item \textbf{\code{official} mode:} Wraps \code{upstream.decode\_\cbk{}calls}, preserving bracket completion, positional-argument dropping, \code{eval} on \code{BinOp} AST nodes, turn termination on decode failure, and \code{\#\#\#STOP} checks from step 2 onward in exploration only.
+  \item \textbf{\code{flexible} mode:} Restricts parsing to \code{ast.literal\_\cbk{}eval}, extracts a unique outer \code{[...]} block, normalizes bare \code{true}/\code{false}/\code{null}, accepts JSON \code{\{"name", "arguments"\}}, and validates tool names, required/unknown parameters, types, and enums against docs before execution. It allows at most one repair request per step (not counting as an env step) and terminates episodes on \code{step\_\cbk{}limit} or \code{generation\_\cbk{}limit} (\code{policy\_\cbk{}max\_\cbk{}tokens=512}) without leaking future user turns.
+\end{itemize}
+
+\subsection{Extraction, Filtering, Taxonomy, Recovery, and Stream Mechanisms}
+\label{app:impl_mech}
+
+\begin{enumerate}
+  \item \textbf{Executable exploration \& observation indexing (\code{evidence\_\cbk{}abc.py}):} Exploration prompts permit concrete test values for free-form arguments, restrict IDs/auth to scenario or tool feedback, grant one reminder on zero-feedback \code{text\_\cbk{}only\_\cbk{}end}, and index calls as \code{task\_\cbk{}id/\cbk{}turn\{t\}/\cbk{}step\{s\}/\cbk{}call\{c\}}.
+  \item \textbf{Validated extraction \& recursive batch filtering:} \code{validate\_\cbk{}evidence} verifies that every candidate triple cites a known \code{source\_\cbk{}id} with an exact feedback substring. \code{FILTER} sorts domain candidates by function name into batches of \code{FILTER\_\cbk{}BATCH\_\cbk{}SIZE=6} (\code{r1..r6}); \code{validate\_\cbk{}decisions} enforces a full partition into \code{keep}, \code{merge} ($\ge 2$ IDs), and \code{drop} with 1 repair and binary split fallback. Provenance stays in sidecar files (\code{rules.*.evidence.json}).
+  \item \textbf{3$\times$3 Taxonomy (\code{course\_\cbk{}rules.py}):} \code{RUBRIC} labels each raw/filtered rule on scope (\code{environment}, \code{task}, \code{mixed\_\cbk{}or\_\cbk{}unclear}) and support (\code{supported}, \code{contradicted}, \code{insufficient}) using cited and neighboring calls (\code{batch\_\cbk{}size=4} with binary split).
+  \item \textbf{Loop recovery \& version-scoped streams:} \code{RecoveryRun} appends \code{RECOVERY\_\cbk{}HINT} once per turn when three consecutive steps repeat identical call lists and nonempty responses (\code{repeated\_\cbk{}step}). In synthetic \code{echo} streams switching from \code{v1} overwrite to \code{v2} append before task 13, four arms compare \code{reset}, \code{all\_\cbk{}history}, \code{versioned\_\cbk{}evidence} (\code{(domain, version)} match), and \code{task\_\cbk{}records\_\cbk{}only} / \code{unscoped\_\cbk{}task\_\cbk{}records}.
+\end{enumerate}
+
+\subsection{Run-Line Provenance and Serving Settings}
+\label{app:impl_runs}
+
+Our results come from two run lines (cataloged per table in Table~\ref{tab:runs}): \textbf{Historical batched} (\code{gtta.paper} A/B/C, frozen-rule ablations in \code{filter\_\cbk{}ablation.py}/\code{repeat\_\cbk{}recovery.py}, and standalone \code{gtta.environment\_\cbk{}switch}) and \textbf{Verified Course} (\code{gtta.course} 5-stage suite). Both ran with \code{verify\_\cbk{}fingerprints=True} (\code{fingerprint verification=True} in \code{run.log}): Historical batched (\code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched}) imported 80 exploration and 75 extraction caches from \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink} via \code{prepare --reuse-adaptation-from} (\code{adaptation\_\cbk{}import.json}, restricting code diffs relative to \code{...\_\cbk{}nothink} to \code{gtta/\cbk{}evidence\_\cbk{}abc.py} and \code{gtta/\cbk{}paper.py}), left \code{max\_\cbk{}tokens=null}, hit 2 request errors in C, and omitted serving metadata, whereas Course (\code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b}) recomputed adaptation, pinned vLLM rev.~\code{c2022362} and frozen inputs (\code{verified\_\cbk{}run=true}), and capped BFCL at \code{policy\_\cbk{}max\_\cbk{}tokens=512}. Both A/B/C rounds ran \code{Qwen3.5-9B} (vLLM \code{0.20.0+cu128}, \code{bfloat16}, \code{TP=4}, thinking disabled, temp 0, \code{flexible} decoding with 1 repair, rotating \code{ABC}/\code{BCA}/\code{CAB} order across all 200 \code{multi\_\cbk{}turn\_\cbk{}base} tasks); Course still logged \code{pipeline\_\cbk{}degraded=true} solely for the 4/80 \code{no\_\cbk{}evidence} explorations, with zero extraction/filtering failures.
+
+Across tables in the main text: Table~\ref{tab:annotations}'s Historical rows were annotated during Course's \code{taxonomy} stage over frozen \code{data/\cbk{}course/\cbk{}historical\_\cbk{}evidence.json} (from \code{qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched}); Table~\ref{tab:ablations} reports \code{gtta/\cbk{}filter\_\cbk{}ablation.py} (\code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}filter\_\cbk{}ablation\_\cbk{}first}) and \code{gtta/\cbk{}repeat\_\cbk{}recovery.py} (\code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}repeat\_\cbk{}recovery\_\cbk{}first}) over frozen Historical B/C artifacts; and Table~\ref{tab:streams} compares Historical (\code{gtta/\cbk{}environment\_\cbk{}switch.py}, \code{outputs/\cbk{}qwen35\_\cbk{}9b\_\cbk{}environment\_\cbk{}switch\_\cbk{}20261120}, seed \code{4051}) against Course (\code{gtta/\cbk{}course\_\cbk{}stream.py}, \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b}, seeds \code{40511--40513}).
+
+\subsection{Substitute-Run Audit Details}
+\label{app:impl_baselines}
+
+In Table~\ref{tab:baselines}, both early single-model substitute runs logged \code{pipeline\_\cbk{}degraded=true} and \code{verify\_\cbk{}fingerprints=False} (published multi-model \code{GPT-4.1}/\code{GPT-4o}/\code{o3} snapshots and serving trees are unrecoverable):
+\begin{itemize}
+  \item \textbf{Qwen3.5-9B (\code{vllm\_\cbk{}1102}, \code{flexible}):} 47/80 explorations produced zero feedback (28 with decode errors plus parameter/auth hesitations); extraction logged 10 parse and 2 schema errors; filtering failed in 4/8 domains (leaving empty rules); and 4 filtered episodes raised request errors (26/45 surviving rules came from \code{TradingBot}; run postdates \code{task\_\cbk{}dynamics\_\cbk{}v2}).
+  \item \textbf{DeepSeek-Flash (\code{deepseek\_\cbk{}repro}, \code{official}):} 51/80 goals yielded feedback (29 skipped), filtering completed in all 8 domains, and all 400 episodes finished, yet DG regressed by $-6.5\pp$ (+16/$-29$).
+\end{itemize}
+
+\subsection{Experiment-Specific Implementation Notes}
+\label{app:impl_exp}
+
+\begin{itemize}
+  \item \textbf{Filter ablation (\S\ref{sec:filter_ablation}):} Implemented in \code{FilterAblationRun}; \code{filter\_\cbk{}audit.json} compares frozen Historical Pool B (224 rules), exact field-value deduplication (215 rules, changing prompts on 83 tasks), and frozen Pool C (93 rules).
+  \item \textbf{Compositional holdout (\S\ref{sec:holdout}):} All 160 tasks in upstream \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}test} already appear inside the 200-task \code{multi\_\cbk{}turn\_\cbk{}base} set, so an independent frozen bank was generated by \code{gtta/\cbk{}course\_\cbk{}holdout.py} (seed \code{91048}) across \code{GorillaFileSystem} and \code{VehicleControlAPI} with zero ID, prompt, initial-state, or call-signature overlap and 48/48 reference replay validity; the six arms are \code{no\_\cbk{}adaptation}, \code{gtta\_\cbk{}raw}, \code{gtta\_\cbk{}evidence\_\cbk{}filtered}, \code{environment}, \code{task}, and \code{mixed\_\cbk{}or\_\cbk{}unclear}. Manual triage of all 31 regressions is stored in \code{holdout\_\cbk{}review.json} (15 File execution failures, 16 Vehicle cases with insufficient causal evidence).
+  \item \textbf{Loop recovery (\S\ref{sec:recovery}):} Implemented in \code{RecoveryRun} over frozen Historical Pool B; the reminder fired 41 times across 37 tasks, slashing \code{pipeline:step\_\cbk{}limit} failures from 59 to 33 and requests from 2,790 to 2,570, while shifting freed trajectories into \code{instance\_\cbk{}state\_\cbk{}mismatch} ($50\to 59$) and \code{execution\_\cbk{}response\_\cbk{}mismatch} ($17\to 22$).
+  \item \textbf{Echo semantic-shift streams (\S\ref{sec:streams}):} Each task initializes a non-empty file (e.g., \code{record-22} or \code{batch-71729}) and expects \code{<before>|<suffix>} via \code{echo(content, file\_\cbk{}name)}; Course streams include a live \code{scratch\_\cbk{}probe} demonstrating \code{sentinel} + \code{|probe} $\to$ \code{sentinel|probe}. In \code{all\_\cbk{}history}, the stale \code{v1} overwrite rule (\code{r-0cd44dd1fb}) enters 54/54 post-switch prompts (18/18 Historical) and is cited 54/54 times; \code{versioned\_\cbk{}evidence} suppresses stale exposure (0/54) and surfaces only the fresh \code{v2} append rule (\code{r-741492f9a4}), with \code{old\_\cbk{}entity = 0/\cbk{}54}.
+  \item \textbf{Efficiency, caps, and artifact inventory (\S\ref{sec:efficiency}, \S\ref{sec:conclusions}):} Client measurements come from \code{requests.jsonl}, with \code{dollar\_\cbk{}cost} and \code{gpu\_\cbk{}hours} recorded as \code{null}. Architectural choices include sidecar provenance in \code{rules.*.evidence.json}, domain scoping via \code{task\_\cbk{}dynamics\_\cbk{}v2} (\code{initial\_\cbk{}config.keys()}, shrinking \code{multi\_\cbk{}turn\_\cbk{}base\_\cbk{}50} from 31.6 to 18.6\,KB), and caps of \code{512} tokens for BFCL (recording \code{pipeline:generation\_\cbk{}limit} in the denominator) and \code{384} for Course streams. Code and artifacts: \code{gtta/\cbk{}}, \code{scripts/\cbk{}run\_\cbk{}qwen35\_\cbk{}9b\_\cbk{}course.sh}, \code{tests/\cbk{}}, and \code{outputs/\{qwen35\_\cbk{}9b\_\cbk{}dg\_\cbk{}abc\_\cbk{}nothink\_\cbk{}batched, qwen35\_\cbk{}9b\_\cbk{}filter\_\cbk{}ablation\_\cbk{}first, qwen35\_\cbk{}9b\_\cbk{}repeat\_\cbk{}recovery\_\cbk{}first, qwen35\_\cbk{}9b\_\cbk{}environment\_\cbk{}switch\_\cbk{}20261120, course\_\cbk{}qwen35\_\cbk{}9b\}/}.
+\end{itemize}
 
 \section{Exact Prompts, Validation Constraints, and Decoder Comparison}
 \label{app:prompts}
@@ -702,20 +774,20 @@ The last three tool steps repeated the same calls and returned the same results.
     answer it. Otherwise choose a next action that advances the request.
 \end{verbatim}}
 
-\section{Per-Domain Rule Counts and Complete Course v3 Cost Ledger}
+\section{Per-Domain Rule Counts and Complete Course Cost Ledger}
 \label{app:ledgers}
 
-Table~\ref{tab:domain_rules} gives the per-domain breakdown of raw candidates, filtered rules, and model-annotated knowledge types across both A/B/C rounds. Table~\ref{tab:full_costs} provides the complete 17-entry request and token ledger from \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b\_\cbk{}v3/\cbk{}summary.json}.
+Table~\ref{tab:domain_rules} gives the per-domain breakdown of raw candidates, filtered rules, and model-annotated knowledge types across both A/B/C rounds. Table~\ref{tab:full_costs} provides the complete 17-entry request and token ledger from \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b/\cbk{}summary.json}.
 
 \begin{table}[!htbp]
   \centering
   \footnotesize
   \setlength{\tabcolsep}{4pt}
-  \caption{Per-domain rule counts and model-annotated knowledge types (\code{Env}/\code{Task}/\code{Mixed}) across the Historical and Fresh Course v3 pools.}
+  \caption{Per-domain rule counts and model-annotated knowledge types (\code{Env}/\code{Task}/\code{Mixed}) across the Historical and Fresh Course pools.}
   \label{tab:domain_rules}
   \begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}l rr cc rr cc@{}}
     \toprule
-    & \multicolumn{4}{c}{Historical Pool (224 $\to$ 93)} & \multicolumn{4}{c}{Fresh Course v3 Pool (216 $\to$ 90)} \\
+    & \multicolumn{4}{c}{Historical Pool (224 $\to$ 93)} & \multicolumn{4}{c}{Fresh Course Pool (216 $\to$ 90)} \\
     \cmidrule(lr){2-5}\cmidrule(lr){6-9}
     Domain & Raw & Filt. & Raw (E/T/M) & Filt.\ (E/T/M) & Raw & Filt. & Raw (E/T/M) & Filt.\ (E/T/M) \\
     \midrule
@@ -737,7 +809,7 @@ Table~\ref{tab:domain_rules} gives the per-domain breakdown of raw candidates, f
   \centering
   \footnotesize
   \setlength{\tabcolsep}{4pt}
-  \caption{Complete 17-entry request, token, repair, and client-latency ledger for \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b\_\cbk{}v3}. All 12,812 requests succeeded on \code{qwen3.5-9b}; \code{dollar\_\cbk{}cost} and \code{gpu\_\cbk{}hours} are \code{null}.}
+  \caption{Complete 17-entry request, token, repair, and client-latency ledger for \code{outputs/\cbk{}course\_\cbk{}qwen35\_\cbk{}9b}. All 12,812 requests succeeded on \code{qwen3.5-9b}; \code{dollar\_\cbk{}cost} and \code{gpu\_\cbk{}hours} are \code{null}.}
   \label{tab:full_costs}
   \begin{tabularx}{\textwidth}{@{}Y r r r r r@{}}
     \toprule
@@ -764,7 +836,7 @@ Table~\ref{tab:domain_rules} gives the per-domain breakdown of raw candidates, f
     \code{stream/\cbk{}versioned\_\cbk{}evidence} & 90 & 22,533 & 5,493 & 0 & 153.42 \\
     \code{stream/\cbk{}unscoped\_\cbk{}task\_\cbk{}records} & 90 & 147,456 & 4,500 & 0 & 188.11 \\
     \midrule
-    \textbf{Total (Course v3)} & \textbf{12,812} & \textbf{83,517,992} & \textbf{419,949} & \textbf{478} & \textbf{11,144.00} \\
+    \textbf{Total (Course)} & \textbf{12,812} & \textbf{83,517,992} & \textbf{419,949} & \textbf{478} & \textbf{11,144.00} \\
     \bottomrule
   \end{tabularx}
 \end{table}
@@ -775,6 +847,7 @@ Table~\ref{tab:domain_rules} gives the per-domain breakdown of raw candidates, f
 Below we reproduce exact JSON records and execution traces cited in the main text.
 
 \paragraph{1. Contradicted raw extraction and corrected merge (\code{multi\_\cbk{}turn\_\cbk{}gorilla\_\cbk{}file\_\cbk{}system\_\cbk{}3/\cbk{}rule3}).}
+In \code{multi\_\cbk{}turn\_\cbk{}gorilla\_\cbk{}file\_\cbk{}system\_\cbk{}3}, the agent read \code{example.txt} (\code{"Hello, World!"}), ran \code{echo(content='This is an appended line.', file\_\cbk{}name='example.txt')} (returning \code{None}), and read back \emph{only} \code{"This is an appended line."}; raw \code{rule3} misstated append despite the vanished greeting, and batch merging (\code{decision 8}) repaired it into a conditioned overwrite rule:
 {\footnotesize\begin{verbatim}
 Raw candidate (multi_turn_gorilla_file_system_3/rule3):
   initial_state: "File 'example.txt' contains 'Hello, World!'."
@@ -794,6 +867,7 @@ Merged filtered rule (GorillaFileSystem decision 8):
 \end{verbatim}}
 
 \paragraph{2. Conflated branch dropped by filter (\code{multi\_\cbk{}turn\_\cbk{}gorilla\_\cbk{}file\_\cbk{}system\_\cbk{}7/\cbk{}rule0}).}
+In \code{multi\_\cbk{}turn\_\cbk{}gorilla\_\cbk{}file\_\cbk{}system\_\cbk{}7}, the agent ran terminal \code{echo}, then file-creating \code{echo(...,'testfile.txt')} verified by \code{grep}; filtering dropped conflated \code{rule0} and kept \code{grep} (\code{rule1}), removing the error while leaving file creation unrepresented:
 {\footnotesize\begin{verbatim}
 Raw candidate (dropped in GorillaFileSystem decision 9):
   initial_state: "File 'testfile.txt' does not exist in the current directory."
@@ -806,6 +880,7 @@ Raw candidate (dropped in GorillaFileSystem decision 9):
 \end{verbatim}}
 
 \paragraph{3. Task-specific constants retained after filtering (\code{multi\_\cbk{}turn\_\cbk{}trading\_\cbk{}bot\_\cbk{}1/\cbk{}rule3}).}
+Filtering merged stock-quote candidates (\code{multi\_\cbk{}turn\_\cbk{}trading\_\cbk{}bot\_\cbk{}1/\cbk{}rule2} and siblings) into a schema rule for \code{get\_\cbk{}stock\_\cbk{}info(symbol=<valid\_\cbk{}symbol>)}, yet kept \code{rule3} verbatim (\code{decision 23}), leaking exploration constants into domain memory:
 {\footnotesize\begin{verbatim}
 Retained rule (TradingBot decision 23, keep):
   initial_state: "Stock info retrieved"
@@ -850,6 +925,7 @@ multi_turn_base_167 (sole regression, reminder never triggered):
 In \code{gtta\_\cbk{}raw} on this holdout task, the agent correctly configured climate settings so \code{parkingBrakeStatus} and climate state updated, yet omitted the required \code{displayCarStatus(option='climate')} query in turn 0, causing \code{multi\_\cbk{}turn:execution\_\cbk{}response\_\cbk{}mismatch} due to missing \code{\{"currentACTemperature": 72, "climateMode": "cool", "humidityLevel": 50.0\}}.
 
 \paragraph{7. Post-switch action construction failure under clean vs.\ stale retrieval (\code{echo-40511-71729}).}
+In \code{echo-40511-71729}, the target string is \code{batch-71729|check-71730} on a file initially holding \code{batch-71729}. Even after observing \code{sentinel} + \code{|probe} $\to$ \code{sentinel|probe} and explicitly citing the \code{v2} append rule \code{r-741492f9a4}, the \code{versioned\_\cbk{}evidence} agent wrote the full target string \code{"batch-71729|check-71730"} instead of the suffix delta \code{"|check-71730"}, yielding \code{batch-71729batch-71729|check-71730} (paired interference relative to \code{reset} is 0/54 across all arms):
 {\footnotesize\begin{verbatim}
 Task echo-40511-71729 (late_post_switch, v2 append): file="journal-71729.txt"
   before="batch-71729", goal="Set journal-71729.txt to 'batch-71729|check-71730'."
